@@ -21,7 +21,7 @@ export const VIEWPORTS:Record<Viewport, { width:number; height:number; isMobile:
 
 export const NO_MOTION_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
 
-function localChromium(): string|undefined {
+export function localChromium(): string|undefined {
   if (process.env.CHROMIUM_PATH && existsSync(process.env.CHROMIUM_PATH)) return process.env.CHROMIUM_PATH;
   const base = join(homedir(), '.cache', 'ms-playwright');
   if (!existsSync(base)) return undefined;

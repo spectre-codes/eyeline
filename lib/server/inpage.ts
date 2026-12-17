@@ -43,6 +43,8 @@ export const BOT_CHECK_JS = String.raw`(() => {
  */
 export const EXTRACT_JS = String.raw`(() => {
   const VW = innerWidth, VH = innerHeight, LIMIT_Y = VH * 2.2;
+  // texts of the desktop CTA candidates, set by capture before the mobile pass (lower case)
+  const WANT = Array.isArray(window.__eyelineWantCtas) ? window.__eyelineWantCtas : [];
   const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return 'e' + (h >>> 0).toString(36); };
   const uniq = (s) => { try { return document.querySelectorAll(s).length === 1; } catch (e) { return false; } };
   const selectorOf = (el) => {
@@ -124,13 +126,39 @@ export const EXTRACT_JS = String.raw`(() => {
   }
   if (headline) add(headline, 'headline');
 
-  // CTAs: button-like controls ranked by prominence
+  // hero media first: interactive elements inside it are part of the picture, not CTAs
+  const heroEls = [];
+  for (const el of document.querySelectorAll('img, video, picture, svg, canvas, [style*="background-image"], section, div')) {
+    if (!shown(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.top > VH * 0.9 || r.width * r.height < 0.08 * VW * VH) continue;
+    const tag = el.tagName;
+    const media = ['IMG', 'VIDEO', 'PICTURE', 'CANVAS'].includes(tag) || (tag.toLowerCase() === 'svg' && !inNav(el));
+    const bgImg = !media && /url\(/.test(getComputedStyle(el).backgroundImage) && el.querySelectorAll('h1, a, button').length === 0;
+    if (media || bgImg) heroEls.push(el);
+  }
+  // Controls that are part of an illustration or product mockup are never CTAs: hidden from
+  // assistive tech (aria-hidden / inert / presentation), inside a figure/picture/svg or hero media,
+  // out of the tab order (tabindex=-1), widget parts (tabs, menu items, switches…), click-through
+  // (pointer-events: none) or tiny text (scaled-down UI screenshots). linear.app's hero mockup hits
+  // aria-hidden or role=tab + tabindex=-1 depending on its animation state.
+  const WIDGET_ROLE = /^(tab|menuitem|menuitemradio|menuitemcheckbox|option|switch|checkbox|radio|treeitem|slider)$/;
+  const decorative = (el) => {
+    if (el.closest('[aria-hidden="true"], [inert], [role=presentation], [role=img], figure, picture, svg')) return true;
+    if (el.getAttribute('tabindex') === '-1' || WIDGET_ROLE.test(el.getAttribute('role') || '')) return true;
+    if (heroEls.some((h) => h !== el && h.contains(el))) return true;
+    const cs = getComputedStyle(el);
+    return cs.pointerEvents === 'none' || parseFloat(cs.fontSize) < 11;
+  };
+
+  // CTAs: button-like controls ranked by prominence; plain links in the first screen count too
+  // (with a low score), so a page whose only action is an unstyled "Learn more" link still has a CTA
   const VERB = /start|get|try|sign ?up|join|buy|book|subscribe|request|demo|free|order|shop|create|download|contact|register|claim|begin|apply|see plans|choose/i;
   const lum = (c) => { const m = c.match(/\d+(\.\d+)?/g); if (!m) return 1; const f = (v) => { v = v / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(+m[0]) + 0.7152 * f(+m[1]) + 0.0722 * f(+m[2]); };
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const ctas = [];
   for (const el of document.querySelectorAll('a, button, [role=button], input[type=submit], input[type=button]')) {
-    if (!shown(el)) continue;
+    if (!shown(el) || decorative(el)) continue;
     const t = text(el); if (!t || t.length > 60) continue;
     const cs = getComputedStyle(el); const r = el.getBoundingClientRect();
     if (r.height > 120 || r.width > 600) continue; // cards and banners are not buttons
@@ -138,8 +166,13 @@ export const EXTRACT_JS = String.raw`(() => {
     const filled = !isTransparent(cs.backgroundColor) && ratio(ownBg, parentBg) > 1.15;
     const bordered = parseFloat(cs.borderTopWidth) >= 1 && !isTransparent(cs.borderTopColor) && parseFloat(cs.paddingTop) >= 4;
     const isButton = el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.getAttribute('role') === 'button';
-    if (!(filled || bordered || (isButton && parseFloat(cs.paddingTop) >= 4))) continue;
-    let score = r.width * r.height * (filled ? ratio(ownBg, parentBg) : 1.2);
+    const styled = filled || bordered || (isButton && parseFloat(cs.paddingTop) >= 4);
+    // unstyled: a plain link/button in the first screen with short text (in the nav only if it reads
+    // like an action). The mobile pass also keeps the desktop CTAs' texts just below the fold (M6).
+    const wanted = WANT.includes(t.toLowerCase());
+    const plain = !styled && (r.top + scrollY < VH || wanted) && t.length <= 40 && (el.tagName !== 'A' || el.hasAttribute('href')) && (!inNav(el) || VERB.test(t));
+    if (!styled && !plain) continue;
+    let score = r.width * r.height * (filled ? ratio(ownBg, parentBg) : styled ? 1.2 : 0.3);
     if (r.top + scrollY < VH) score *= 2;
     if (inNav(el)) score *= 0.35;
     if (VERB.test(t)) score *= 1.6;
@@ -165,15 +198,7 @@ export const EXTRACT_JS = String.raw`(() => {
   }
 
   // hero media: big images/video/svg/canvas, or big background images, in the first screen
-  for (const el of document.querySelectorAll('img, video, picture, svg, canvas, [style*="background-image"], section, div')) {
-    if (!shown(el)) continue;
-    const r = el.getBoundingClientRect();
-    if (r.top > VH * 0.9 || r.width * r.height < 0.08 * VW * VH) continue;
-    const tag = el.tagName;
-    const media = ['IMG', 'VIDEO', 'PICTURE', 'CANVAS'].includes(tag) || (tag.toLowerCase() === 'svg' && !inNav(el));
-    const bgImg = !media && /url\(/.test(getComputedStyle(el).backgroundImage) && el.querySelectorAll('h1, a, button').length === 0;
-    if (media || bgImg) add(el, 'hero_media');
-  }
+  for (const el of heroEls) add(el, 'hero_media');
 
   // social proof: logo clouds (>= 3 small images in a row) and proof text (outermost match only)
   const proofNodes = [];

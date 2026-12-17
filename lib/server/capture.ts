@@ -7,6 +7,7 @@ import type { CaptureOut, El, Shot, Viewport } from '../contracts';
 import { deltaE2000Rgb, kmeansColors, parseColor, toHex, type RGB } from '../engine/color';
 import { VIEWPORTS, closeBrowser, egressBlocked, hardenPage, launchBrowser, newSafeContext, settle, type ContextOpts } from './browser';
 import { BOT_CHECK_JS, DISMISS_COOKIES_JS, EXTRACT_JS, MEASURE_JS } from './inpage';
+import { alignMobileIds } from '../engine/viewportMatch';
 import { EGRESS_HEADER } from './egress';
 import { assertSafeUrl, MAX_REDIRECTS, SsrfError } from './ssrf';
 
@@ -127,6 +128,10 @@ export async function capturePage(input:string, opts:ContextOpts & { browser?:Br
     for (const viewport of ['desktop', 'mobile'] as Viewport[]) {
       const page = await openPage(browser, url.href, viewport, notes, opts);
       try {
+        if (viewport === 'mobile' && meta) {
+          const want = meta.ctaCandidates.map((id) => meta!.elements.find((e) => e.id === id)?.text?.toLowerCase()).filter(Boolean);
+          await page.evaluate(`window.__eyelineWantCtas = ${JSON.stringify(want)}`);
+        }
         const ex = (await page.evaluate(EXTRACT_JS)) as Extracted;
         const shot = await screenshot(page, viewport);
         shots.push(shot);
@@ -137,6 +142,10 @@ export async function capturePage(input:string, opts:ContextOpts & { browser?:Br
         await page.context().close().catch(() => {});
       }
     }
+    // same element, same id in both viewports (responsive pages change selector paths)
+    const aligned = alignMobileIds(elements.desktop, elements.mobile);
+    elements.mobile = aligned.mobile;
+    if (aligned.matched) notes.push(`Matched ${aligned.matched} mobile element(s) to desktop by role and text`);
     const palette = buildPalette(meta?.palette ?? [], shots[0]);
     return {
       runId: randomUUID(),
