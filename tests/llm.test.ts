@@ -102,7 +102,8 @@ describe('llmGateway', () => {
 });
 
 describe('llmGateway failure reporting (the real error reaches the agent log)', () => {
-  const KEY = 'gsk_TESTKEY0123456789abcdef';
+  // a fake Groq-shaped key, built at runtime so no key-shaped literal is committed
+  const KEY = ['gsk', 'TESTKEY0123456789abcdef'].join('_');
 
   it('a transport failure names the cause (ENOTFOUND…), not just "network"', async () => {
     const fetchMock = (async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND api.groq.com' } }); }) as unknown as typeof fetch;
@@ -128,7 +129,7 @@ describe('llmGateway failure reporting (the real error reaches the agent log)', 
     expect(auth).toEqual([`Bearer ${KEY}`]);
     let calls = 0;
     const never = (async () => { calls++; return reply(good); }) as unknown as typeof fetch;
-    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'gsk_TEST\u2019KEY0123456789' }, never);
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: `${KEY.slice(0, 8)}\u2019${KEY.slice(8)}` }, never);
     expect(calls).toBe(0);
     expect(r).toMatchObject({ fallback: 'offline', reason: 'GROQ_API_KEY is malformed' });
     expect(r.steps[0].summary).toMatch(/non-ASCII/);

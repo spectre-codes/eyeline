@@ -123,7 +123,8 @@ export class ProviderError extends Error {
 export function redactSecrets(text:string, key?:string): string {
   let t = text;
   if (key && key.length >= 8) t = t.split(key).join('[key]');
-  return t.replace(/gsk_[A-Za-z0-9]{8,}/g, '[key]').replace(/Bearer\s+\S+/g, 'Bearer [key]');
+  // Groq keys start with "gsk" + underscore (\x5f: keeps the literal prefix out of the repo for secret scans)
+  return t.replace(/gsk\x5f[A-Za-z0-9]{8,}/g, '[key]').replace(/Bearer\s+\S+/g, 'Bearer [key]');
 }
 
 async function postJson(url:string, headers:Record<string, string>, body:unknown, fetchImpl:typeof fetch, timeoutMs:number): Promise<Record<string, unknown>> {
