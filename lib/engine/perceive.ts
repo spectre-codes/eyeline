@@ -2,6 +2,7 @@
 import type { DurationS, El, Perception, PerceptionWire, Viewport } from '../contracts';
 import { computeMetrics, elementShares, gridFor, ownershipGrid } from './metrics';
 import { scanpath } from './scanpath';
+import { withGoalCta } from './goalCta';
 
 export type PerceiveContext = {
   durationS:DurationS;
@@ -14,11 +15,14 @@ export type PerceiveContext = {
 };
 
 export function buildPerception(m:{ map:Float32Array; mapW:number; mapH:number }, ctx:PerceiveContext): Perception {
+  // the confirmed CTA is the goal CTA, whatever role capture guessed (M4 then counts the demoted one as leak)
+  const elements = withGoalCta(ctx.elements, ctx.ctaElId);
+  const mobileElements = ctx.mobileElements && withGoalCta(ctx.mobileElements, ctx.ctaElId);
   const g = gridFor(m.mapW, m.mapH, ctx.shotW, ctx.shotH);
-  const owner = ownershipGrid(ctx.elements, g);
-  const elShares = elementShares(m.map, ctx.elements, g, owner);
-  const metrics = computeMetrics(elShares, { elements: ctx.elements, ctaElId: ctx.ctaElId, viewport: ctx.viewport, shotW: ctx.shotW, shotH: ctx.shotH, mobileElements: ctx.mobileElements });
-  const path = scanpath(m.map, g, ctx.viewport, ctx.elements, 5, owner);
+  const owner = ownershipGrid(elements, g);
+  const elShares = elementShares(m.map, elements, g, owner);
+  const metrics = computeMetrics(elShares, { elements, ctaElId: ctx.ctaElId, viewport: ctx.viewport, shotW: ctx.shotW, shotH: ctx.shotH, mobileElements });
+  const path = scanpath(m.map, g, ctx.viewport, elements, 5, owner);
   return { durationS: ctx.durationS, map: m.map, mapW: m.mapW, mapH: m.mapH, elShares, scanpath: path, metrics };
 }
 

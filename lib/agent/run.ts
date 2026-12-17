@@ -17,6 +17,7 @@ import {
 import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, roundPct } from '../engine/ctaStats';
 import { checkLayout, preRenderGuard, withGuard, withLayoutNa } from '../engine/guardrails';
 import { checkClaims } from './claimNumbers';
+import { applyGoalCta, withGoalCta } from '../engine/goalCta';
 import { metricDeltas, metricValue } from '../engine/metrics';
 import { offlineDiagnose } from '../engine/offlineRules';
 import { buildVariant, toVariant, type OpContext } from '../engine/ops';
@@ -65,7 +66,7 @@ export type AgentOutput = { result:AgentResult; variantPerceptions:Record<string
 
 /** Compact, token-bounded payload for /api/llm (≤ ~3,500 input tokens). */
 export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): DiagnosePayload {
-  const els = input.capture.elements[viewport];
+  const els = withGoalCta(input.capture.elements[viewport], input.goal.ctaElId);
   const shares = new Map(input.baseline.elShares.map((s) => [s.id, s]));
   const elements = els
     .filter((e) => shares.has(e.id))
@@ -114,7 +115,9 @@ export function mergeRenderedBoxes(base:El[], rendered:El[]|undefined, measuredI
   });
 }
 
-export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentOutput> {
+export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<AgentOutput> {
+  // the CTA confirmed in S2 is the goal CTA for prompts, offline rules, ops and guardrails
+  const input:AgentInput = { ...rawInput, capture: applyGoalCta(rawInput.capture, rawInput.goal.ctaElId) };
   const now = deps.now ?? (() => performance.now());
   const t0 = now();
   const viewport = input.viewport ?? 'desktop';
