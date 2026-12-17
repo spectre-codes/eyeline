@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { METRIC, type BetResult, type CaptureOut, type Click, type DurationS, type El, type Perception, type Viewport } from '@/lib/contracts';
 import { fairShareOf, formatSharePct } from '@/lib/engine/ctaStats';
-import { formatFairShare } from '../format';
+import { formatBlockDetail, formatFairShare } from '../format';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import type { PerceptionCache } from '../types';
 import {
@@ -49,6 +49,7 @@ export function S4RevealScreen({
   const [opacity, setOpacity] = useState(0.72);
   const [showBetMarkers, setShowBetMarkers] = useState(true);
   const [highlightedElId, setHighlightedElId] = useState<string | null>(null);
+  const [showAllElements, setShowAllElements] = useState(false);
 
   const mobileShot = capture.shots.find((s) => s.viewport === 'mobile');
   const desktopShot = capture.shots.find((s) => s.viewport === 'desktop') ?? capture.shots[0];
@@ -76,6 +77,17 @@ export function S4RevealScreen({
   const hitsCount = betResult.hits.filter(Boolean).length;
   const elById = new Map(activeElements.map((e) => [e.id, e]));
   const sortedShares = [...(activePerception?.elShares ?? [])].sort((a, b) => b.share - a.share);
+  const visibleShares =
+    showAllElements || sortedShares.length <= 10
+      ? sortedShares
+      : (() => {
+          const top = sortedShares.slice(0, 8);
+          if (!top.some((r) => r.id === ctaElId)) {
+            const ctaRow = sortedShares.find((r) => r.id === ctaElId);
+            if (ctaRow) top.push(ctaRow);
+          }
+          return top;
+        })();
   const maxShare = Math.max(0.01, sortedShares[0]?.share ?? 0.01);
   const ctaShareRow = activePerception?.elShares.find((s) => s.id === ctaElId);
   const ctaFairShare = activePerception
@@ -415,11 +427,12 @@ export function S4RevealScreen({
               className="space-y-1.5"
               aria-label="Text equivalent of attention heatmap by element"
             >
-              {sortedShares.map((row) => {
+              {visibleShares.map((row) => {
                 const el = elById.get(row.id);
                 const isCta = row.id === ctaElId;
                 const pct = row.share * 100;
                 const barWidth = Math.max(2, Math.round((row.share / maxShare) * 100));
+                const detailText = formatBlockDetail(el);
                 return (
                   <button
                     key={row.id}
@@ -444,9 +457,9 @@ export function S4RevealScreen({
                           </span>
                         )}
                         {formatRole(el?.role ?? 'other')}
-                        {el?.text ? (
+                        {detailText ? (
                           <span className="ml-1.5 font-normal text-zinc-400">
-                            &ldquo;{el.text.slice(0, 26)}&rdquo;
+                            {el?.text ? detailText.slice(0, 28) : detailText}
                           </span>
                         ) : null}
                       </span>
@@ -463,6 +476,17 @@ export function S4RevealScreen({
                   </button>
                 );
               })}
+              {sortedShares.length > 10 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllElements((v) => !v)}
+                  className="mt-1 w-full rounded-lg bg-[#1a1a1f] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  {showAllElements
+                    ? 'Show fewer elements'
+                    : `Show all ${sortedShares.length} elements`}
+                </button>
+              )}
             </div>
           </div>
 

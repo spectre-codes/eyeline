@@ -43,6 +43,7 @@ export type HudSummary = {
   tokens: number;
   model: string;
   offline: boolean;
+  offlineRounds: number;
   offlineReason?: string;
   costEur: number;
   attentionModel: string;

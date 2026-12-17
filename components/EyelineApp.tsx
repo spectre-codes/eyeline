@@ -20,7 +20,8 @@ import { demoPerception, hydratePerception, loadDemoRun, replayDemoAgent } from 
 import { backfillDemoRun } from '@/lib/agent/replay';
 import { AGENT_BUDGET, hudFromSteps, runAgent } from '@/lib/agent/run';
 import { browserAgentDeps } from '@/lib/agent/clientDeps';
-import { detectBlocks, elementFromBox, paletteFromImage } from '@/lib/engine/imageElements';
+import { applyGoalCta } from '@/lib/engine/goalCta';
+import { elementFromBox, paletteFromImage, uploadElements } from '@/lib/engine/imageElements';
 import { ATTENTION_MODEL_LABEL } from '@/lib/engine/modelFiles';
 import { rescorePerception } from '@/lib/engine/perceive';
 import { useAttentionModel } from '@/lib/hooks/useAttentionModel';
@@ -70,22 +71,21 @@ async function decodeUploadedImage(file: File): Promise<{
   const imgData = ctx.getImageData(0, 0, width, height);
   const imgLike = { data: imgData.data, width, height };
   const palette = paletteFromImage(imgLike, 6);
-  const rawBlocks = detectBlocks(imgLike, { maxBlocks: 36 });
-  // Enrich detected blocks with sampled foreground/background colors so contrast checks work cleanly
-  const blocks = rawBlocks.map((b) => elementFromBox(imgLike, b.id, b.role, b.bbox));
+  const { elements: blocks, ctaElId, note } = uploadElements(imgLike, { maxBlocks: 36 });
   const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
 
   const capture: CaptureOut = {
     runId: crypto.randomUUID(),
     shots: [{ viewport: 'desktop', width, height, dataUrl }],
     elements: { desktop: blocks, mobile: [] },
-    ctaCandidates: blocks.length ? [blocks[0].id] : [],
+    ctaCandidates: ctaElId ? [ctaElId] : [],
     pageText: '',
     palette,
     notes: [
       'Loaded screenshot locally in your browser (never uploaded to a server)',
       `Image normalized to ${width}×${height} px`,
       `Detected ${blocks.length} visual layout blocks`,
+      note,
       `Extracted ${palette.length} brand palette colors`,
     ],
   };
@@ -179,6 +179,7 @@ export function EyelineApp() {
       tokens: h.tokens,
       model: h.model,
       offline: h.offline,
+      offlineRounds: h.offlineRounds,
       offlineReason: rateLimited ? 'rate-limited' : undefined,
       costEur: h.costEur,
       attentionModel: activeDemo?.run.models.attention ?? ATTENTION_MODEL_LABEL,
@@ -296,10 +297,7 @@ export function EyelineApp() {
 
       // Upload path: zero server calls for capture
       if (payload.source === 'upload' && pendingUploadCapture) {
-        const defaultCta =
-          pendingUploadCapture.ctaCandidates[0] ||
-          pendingUploadCapture.elements.desktop[0]?.id ||
-          '';
+        const defaultCta = pendingUploadCapture.ctaCandidates[0] ?? '';
         const goal: GoalContract = {
           action: payload.action,
           audience: payload.audience,
@@ -426,11 +424,12 @@ export function EyelineApp() {
     [uploadMeta, session.capture],
   );
 
-  /** S2 -> S3: Confirm selected CTA */
+  /** S2 -> S3: Confirm selected CTA and apply confirmed role across capture */
   const handleConfirmCta = useCallback(() => {
     if (!selectedCtaId) return;
     setSession((prev) => ({
       ...prev,
+      capture: prev.capture ? applyGoalCta(prev.capture, selectedCtaId) : prev.capture,
       goal: prev.goal ? { ...prev.goal, ctaElId: selectedCtaId } : undefined,
     }));
     setCurrentStep(2);

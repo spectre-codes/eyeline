@@ -12,10 +12,10 @@ import type {
   Variant,
 } from '@/lib/contracts';
 import { METRIC, OP_LABELS } from '@/lib/contracts';
-import { topScoredVariant } from '@/lib/agent/run';
+import { topScore } from '@/lib/agent/run';
 import { formatDeltaPp, formatRelPct, formatSharePct } from '@/lib/engine/ctaStats';
 import { reasonQuality } from '@/lib/run/session';
-import { formatFairShare, formatVariantPillDelta } from '../format';
+import { formatBlockDetail, formatFairShare, formatVariantPillDelta, summarizeOpLabels } from '../format';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import { formatTimeShort } from '../TopBar';
 import type { VariantPerceptionsMap } from '../types';
@@ -240,11 +240,16 @@ export function S6ReviewScreen({
 
   const [drafts, setDrafts] = useState<Record<string, DraftDecision>>(() => {
     const init: Record<string, DraftDecision> = {};
+    const seenCounts = new Map<string, number>();
     for (const v of reviewableVariants) {
       v.ops.forEach((op, idx) => {
-        const saved = savedReview?.decisions.find(
+        const pairKey = `${v.id}::${op.opId}`;
+        const occ = seenCounts.get(pairKey) ?? 0;
+        seenCounts.set(pairKey, occ + 1);
+        const matches = (savedReview?.decisions ?? []).filter(
           (d) => d.variantId === v.id && d.opId === op.opId,
         );
+        const saved = matches[occ];
         init[opKey(v.id, op.opId, idx)] = saved
           ? { choice: saved.keep ? 'keep' : 'kill', reason: saved.reason }
           : { choice: null, reason: '' };
@@ -253,10 +258,11 @@ export function S6ReviewScreen({
     return init;
   });
 
-  const topScoreId = useMemo(
-    () => topScoredVariant(agent.scores, agent.variants),
-    [agent.scores, agent.variants],
+  const resolvedTopScore = useMemo(
+    () => agent.topScore ?? topScore(agent.scores, agent.variants),
+    [agent.topScore, agent.scores, agent.variants],
   );
+  const topScoreId = resolvedTopScore.variantId ?? undefined;
   const scoredVariantIds = useMemo(
     () => agent.scores.map((s) => s.variantId),
     [agent.scores],
@@ -414,6 +420,9 @@ export function S6ReviewScreen({
   const keptDecisionCount = (savedReview?.decisions ?? []).filter((d) => d.keep).length;
   const killedDecisionCount = (savedReview?.decisions ?? []).filter((d) => !d.keep).length;
 
+  const hasScores = agent.scores.length > 0;
+  const hasVariants = reviewableVariants.length > 0;
+
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
       {/* Header (max one small neutral pill) */}
@@ -430,20 +439,34 @@ export function S6ReviewScreen({
               </span>
             ) : (
               <span className="inline-flex items-center rounded-full bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
-                Human Gate 2 · Double-blind review
+                {hasScores ? 'Human Gate 2 · Double-blind review' : 'Human Gate 2 · Founder review'}
               </span>
             )}
           </div>
           <h1 className="text-xl font-semibold text-zinc-100">
             {isRevealed
-              ? 'Scores revealed — compare before & after'
-              : 'Rank by brand fit and keep or kill each change — before seeing scores'}
+              ? hasScores
+                ? 'Scores revealed — compare before & after'
+                : !hasVariants
+                  ? 'Decision sealed — keeping your original page'
+                  : 'Review sealed — ready to export'
+              : !hasVariants
+                ? 'No changes to review — confirm keeping your original page'
+                : hasScores
+                  ? 'Rank by brand fit and keep or kill each change — before seeing scores'
+                  : 'Rank by brand fit and keep or kill each proposed patch'}
           </h1>
           {!hideSubtitle && (
             <p className="mt-0.5 text-xs text-zinc-400">
               {isRevealed
-                ? 'Your blind ranking and reasons are locked into the Decision Record. Review the model deltas and resolve any disagreement below.'
-                : 'Scores stay hidden until you rank the designs and record a real reason for every change you keep.'}
+                ? hasScores
+                  ? 'Your blind ranking and reasons are locked into the Decision Record. Review the model deltas and resolve any disagreement below.'
+                  : 'Your decisions and reasons are sealed into the Decision Record. Continue to export your report and A/B plan.'
+                : !hasVariants
+                  ? 'Review the recommendation below and seal your decision into the Decision Record.'
+                  : hasScores
+                    ? 'Scores stay hidden until you rank the designs and record a real reason for every change you keep.'
+                    : 'Rank the proposed CSS patches and record a real reason for every change you keep.'}
             </p>
           )}
         </div>
@@ -548,6 +571,19 @@ export function S6ReviewScreen({
                 </div>
               )}
             </div>
+          )}
+
+          {/* Calm note when variants were scored but none met the ≥ 0.005 pp threshold (no top score / no disagreement) */}
+          {agent.scores.length > 0 && !topScoreId && (
+            <p
+              data-testid="no-top-score-note"
+              className="text-xs text-zinc-400"
+            >
+              {(() => {
+                const raw = resolvedTopScore.reason ?? 'No variant changed predicted CTA attention';
+                return raw.endsWith('.') ? raw : `${raw}.`;
+              })()}
+            </p>
           )}
 
           {/* Before/After Slider + Right Stats Panel */}
@@ -776,7 +812,9 @@ export function S6ReviewScreen({
             </div>
           ) : (
             <div className="rounded-xl border border-zinc-800 bg-[#131316] p-5 text-xs text-zinc-300">
-              No live-rendered attention scores are available for this run (upload mode or copy-only variants). Your blind ranking and Keep/Kill decisions are locked and ready to export.
+              {agent.outcome === 'healthy'
+                ? 'No changes were recommended because the CTA already meets the attention and contrast thresholds. Your decision to keep the original page is sealed and ready to export.'
+                : 'No live-rendered attention scores are available for this run (upload mode or copy-only variants). Your ranking and Keep/Kill decisions are sealed and ready to export.'}
             </div>
           )}
         </section>
@@ -813,6 +851,7 @@ export function S6ReviewScreen({
       {/* ═══════════════ BLIND RANKING CARDS (collapsed after reveal unless Details expanded) ═══════════════ */}
       {(!isRevealed || showLockedDetails) && (
       <>
+      {hasVariants && (
       <section className="mb-8" aria-labelledby="rank-heading">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -821,11 +860,13 @@ export function S6ReviewScreen({
             </h2>
             <p className="text-xs text-zinc-400">
               {isRevealed
-                ? 'Locked blind ranking recorded before scores were shown.'
-                : 'Drag cards (or use the arrow buttons) to put your #1 brand fit first. No scores are shown.'}
+                ? 'Locked ranking recorded in the Decision Record.'
+                : hasScores
+                  ? 'Drag cards (or use the arrow buttons) to put your #1 brand fit first. No scores are shown.'
+                  : 'Drag cards (or use the arrow buttons) to put your #1 brand fit first.'}
             </p>
           </div>
-          {!isRevealed && (
+          {!isRevealed && hasScores && (
             <span className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-1 text-xs text-zinc-400">
               <IconLock size={11} />
               Double-blind mode active
@@ -953,7 +994,7 @@ export function S6ReviewScreen({
                   </button>
                 ) : (
                   <div className="border-b border-zinc-800/80 bg-zinc-950 p-3">
-                    <pre className="eyeline-scroll max-h-28 overflow-auto font-mono text-[11px] text-zinc-300">
+                    <pre className="eyeline-scroll max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-300">
                       {variant?.css || 'Copy change only'}
                     </pre>
                   </div>
@@ -961,12 +1002,12 @@ export function S6ReviewScreen({
 
                 <div className="p-3 text-xs text-zinc-400">
                   {isOriginal ? (
-                    <span>Current live page without modifications.</span>
+                    <span>Current page without modifications.</span>
                   ) : (
                     <ul className="space-y-1">
-                      {variant?.ops.map((o, i) => (
+                      {summarizeOpLabels((variant?.ops ?? []).map((o) => o.opId)).map((label, i) => (
                         <li key={i} className="truncate text-zinc-300">
-                          • {OP_LABELS[o.opId]}
+                          • {label}
                         </li>
                       ))}
                     </ul>
@@ -977,16 +1018,19 @@ export function S6ReviewScreen({
           })}
         </div>
       </section>
+      )}
 
       {/* ═══════════════ PER-CHANGE KEEP / KILL + INLINE RUBBER-STAMP GUARD ═══════════════ */}
       <section aria-labelledby="decisions-heading" className="rounded-xl border border-zinc-800 bg-[#131316] p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
           <div>
             <h2 id="decisions-heading" className="text-sm font-semibold text-zinc-100">
-              2. Keep or kill each proposed change
+              {hasVariants ? '2. Keep or kill each proposed change' : 'Confirm your decision'}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              A short reason in your own words (4+ words) is required for every change you keep — prevents rubber-stamping AI suggestions.
+              {hasVariants
+                ? 'A short reason in your own words (4+ words) is required for every change you keep — prevents rubber-stamping AI suggestions.'
+                : 'No patch changes were proposed. Seal this decision to record your baseline metrics and A/B plan.'}
             </p>
           </div>
           {!isRevealed && (
@@ -1030,8 +1074,11 @@ export function S6ReviewScreen({
                   <div className="space-y-3">
                     {v.ops.map((op, idx) => {
                       const key = opKey(v.id, op.opId, idx);
+                      const hasDupOpId = v.ops.filter((o) => o.opId === op.opId).length > 1;
+                      const testSuffix = hasDupOpId ? `${v.id}-${op.opId}-${idx}` : `${v.id}-${op.opId}`;
                       const d = drafts[key] ?? { choice: null, reason: '' };
                       const target = elById.get(op.targetElId);
+                      const targetDetail = formatBlockDetail(target);
                       const qual = reasonQuality(d.reason);
                       const norm = normalizeReason(d.reason);
                       const isDuplicateReason =
@@ -1044,7 +1091,7 @@ export function S6ReviewScreen({
                       return (
                         <div
                           key={key}
-                          data-testid={`op-row-${v.id}-${op.opId}`}
+                          data-testid={`op-row-${testSuffix}`}
                           className="rounded-lg bg-[#131316] p-3.5"
                         >
                           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1057,7 +1104,7 @@ export function S6ReviewScreen({
                                 <span className="text-zinc-300">
                                   {target ? formatRole(target.role) : op.targetElId}
                                 </span>
-                                {target?.text ? ` — "${target.text.slice(0, 46)}"` : ''}
+                                {targetDetail ? ` — ${targetDetail}` : ''}
                                 {op.targetElId === ctaElId ? ' (Primary CTA)' : ''}
                               </div>
                             </div>
@@ -1067,7 +1114,7 @@ export function S6ReviewScreen({
                               <button
                                 type="button"
                                 disabled={isRevealed}
-                                data-testid={`keep-${v.id}-${op.opId}`}
+                                data-testid={`keep-${testSuffix}`}
                                 onClick={() => setOpChoice(key, 'keep')}
                                 aria-pressed={d.choice === 'keep'}
                                 className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-default ${
@@ -1082,7 +1129,7 @@ export function S6ReviewScreen({
                               <button
                                 type="button"
                                 disabled={isRevealed}
-                                data-testid={`kill-${v.id}-${op.opId}`}
+                                data-testid={`kill-${testSuffix}`}
                                 onClick={() => setOpChoice(key, 'kill')}
                                 aria-pressed={d.choice === 'kill'}
                                 className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-default ${
@@ -1104,7 +1151,7 @@ export function S6ReviewScreen({
                             </label>
                             <input
                               id={`reason-${key}`}
-                              data-testid={`reason-${v.id}-${op.opId}`}
+                              data-testid={`reason-${testSuffix}`}
                               type="text"
                               disabled={isRevealed}
                               value={d.reason}
@@ -1191,7 +1238,11 @@ export function S6ReviewScreen({
                 </span>
               ) : (
                 <span className="text-emerald-400">
-                  All changes reviewed. Ready to lock your blind judgments and reveal model scores.
+                  {!hasVariants
+                    ? 'Ready to seal your decision and continue to Export.'
+                    : hasScores
+                      ? 'All changes reviewed. Ready to lock your blind judgments and reveal model scores.'
+                      : 'All changes reviewed. Ready to seal your decisions and continue to Export.'}
                 </span>
               )}
             </div>

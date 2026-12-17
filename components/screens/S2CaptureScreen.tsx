@@ -2,6 +2,7 @@
 import { useRef, useState } from 'react';
 import type { BBox, CaptureOut, DemoSlug, El, ReplayInfo, RunSource, Viewport } from '@/lib/contracts';
 import { DEMOS } from '@/lib/client/demo';
+import { withGoalCta } from '@/lib/engine/goalCta';
 import { formatIsoInText, formatRecordedAt } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import type { CaptureErrorBanner } from '../types';
@@ -163,12 +164,15 @@ export function S2CaptureScreen({
   const desktopShot = capture.shots.find((s) => s.viewport === 'desktop') ?? capture.shots[0];
   const mobileShot = capture.shots.find((s) => s.viewport === 'mobile');
   const activeShot = viewport === 'mobile' && mobileShot ? mobileShot : desktopShot;
+  const desktopElements: El[] = withGoalCta(capture.elements.desktop, selectedCtaId);
   const activeElements: El[] =
-    viewport === 'mobile' && mobileShot ? capture.elements.mobile : capture.elements.desktop;
-  const desktopElements = capture.elements.desktop;
+    viewport === 'mobile' && mobileShot
+      ? withGoalCta(capture.elements.mobile, selectedCtaId)
+      : desktopElements;
   const selectedEl =
     activeElements.find((e) => e.id === selectedCtaId) ??
     desktopElements.find((e) => e.id === selectedCtaId);
+  const needsDrawnCta = source === 'upload' && !selectedEl && !betLocked;
   const hoveredEl = activeElements.find((e) => e.id === hoveredElId);
   const aboveFoldElements = activeElements.filter(
     (e) => e.bbox[1] < activeShot.height && e.bbox[0] < activeShot.width && e.bbox[2] > 2 && e.bbox[3] > 2,
@@ -283,11 +287,14 @@ export function S2CaptureScreen({
           {source === 'upload' && !betLocked && (
             <button
               type="button"
+              data-testid="draw-custom-cta-btn"
               onClick={() => setDrawMode((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                 drawMode
-                  ? 'border-amber-500 bg-amber-500/15 text-amber-200'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500'
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/40'
+                  : needsDrawnCta
+                    ? 'border-amber-500 bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                    : 'border-zinc-700 bg-zinc-900 font-medium text-zinc-200 hover:border-zinc-500'
               }`}
             >
               <IconCrosshair size={13} />
@@ -375,31 +382,36 @@ export function S2CaptureScreen({
                           !isSelected && !isHovered ? `${5 * scaleUnit} ${4 * scaleUnit}` : undefined
                         }
                       />
-                      {(isSelected || isHovered) && (
-                        <g className="pointer-events-none">
-                          <rect
-                            x={x}
-                            y={Math.max(0, y - Math.round(26 * scaleUnit))}
-                            width={Math.min(
-                              activeShot.width - x,
-                              Math.max(96 * scaleUnit, (formatRole(el.role).length + (isSelected ? 10 : 2)) * 9 * scaleUnit),
-                            )}
-                            height={Math.round(23 * scaleUnit)}
-                            rx={3 * scaleUnit}
-                            fill={isSelected ? '#f59e0b' : '#18181b'}
-                          />
-                          <text
-                            x={x + 7 * scaleUnit}
-                            y={Math.max(15 * scaleUnit, y - 9 * scaleUnit)}
-                            fill={isSelected ? '#09090b' : '#f4f4f5'}
-                            fontSize={Math.max(10, Math.round(12 * scaleUnit))}
-                            fontWeight="600"
-                            fontFamily="Inter, system-ui, sans-serif"
-                          >
-                            {isSelected ? `Selected CTA · ${formatRole(el.role)}` : formatRole(el.role)}
-                          </text>
-                        </g>
-                      )}
+                      {(isSelected || isHovered) && (() => {
+                        const tagLabel = isSelected ? `Selected CTA · ${formatRole(el.role)}` : formatRole(el.role);
+                        const tagW = Math.min(
+                          activeShot.width,
+                          Math.max(96 * scaleUnit, (tagLabel.length + 1) * 7.2 * scaleUnit),
+                        );
+                        const tagX = Math.max(0, Math.min(x, activeShot.width - tagW));
+                        return (
+                          <g className="pointer-events-none">
+                            <rect
+                              x={tagX}
+                              y={Math.max(0, y - Math.round(26 * scaleUnit))}
+                              width={tagW}
+                              height={Math.round(23 * scaleUnit)}
+                              rx={3 * scaleUnit}
+                              fill={isSelected ? '#f59e0b' : '#18181b'}
+                            />
+                            <text
+                              x={tagX + 7 * scaleUnit}
+                              y={Math.max(15 * scaleUnit, y - 9 * scaleUnit)}
+                              fill={isSelected ? '#09090b' : '#f4f4f5'}
+                              fontSize={Math.max(10, Math.round(12 * scaleUnit))}
+                              fontWeight="600"
+                              fontFamily="Inter, system-ui, sans-serif"
+                            >
+                              {tagLabel}
+                            </text>
+                          </g>
+                        );
+                      })()}
                     </g>
                   );
                 })}
@@ -451,7 +463,9 @@ export function S2CaptureScreen({
               {selectedEl && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300">
                   <IconCheck size={12} className="text-emerald-400" />
-                  Confirmed target
+                  {source === 'upload' && !selectedEl.id.startsWith('cta_user_')
+                    ? 'Auto-detected CTA'
+                    : 'Confirmed target'}
                 </span>
               )}
             </div>
@@ -459,7 +473,11 @@ export function S2CaptureScreen({
             {selectedEl ? (
               <div className="mt-3 rounded-lg bg-[#1a1a1f] p-3.5">
                 <div className="text-sm font-semibold text-zinc-100">
-                  {selectedEl.text ? `"${selectedEl.text.slice(0, 80)}"` : `Element ${selectedEl.id}`}
+                  {selectedEl.text
+                    ? `"${selectedEl.text.slice(0, 80)}"`
+                    : selectedEl.id === 'cta_auto'
+                      ? 'Detected CTA button'
+                      : `${formatRole(selectedEl.role)} ${selectedEl.id}`}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                   <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200">
@@ -496,9 +514,30 @@ export function S2CaptureScreen({
                 )}
               </div>
             ) : (
-              <p className="mt-3 rounded-lg bg-[#1a1a1f] p-3 text-xs text-zinc-300">
-                No CTA selected yet. Click a box on the screenshot{source === 'upload' ? ' or draw a custom CTA box' : ''}.
-              </p>
+              <div
+                data-testid="upload-no-cta-prompt"
+                className="mt-3 rounded-lg bg-[#1a1a1f] p-3.5 text-xs text-zinc-200"
+              >
+                <p className="leading-relaxed">
+                  {source === 'upload'
+                    ? "We couldn't find a button-like CTA — draw a box around your CTA."
+                    : 'No CTA selected yet. Click a box on the screenshot to set your primary CTA.'}
+                </p>
+                {source === 'upload' && !betLocked && (
+                  <button
+                    type="button"
+                    onClick={() => setDrawMode(true)}
+                    className={`mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      drawMode
+                        ? 'border border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                    }`}
+                  >
+                    <IconCrosshair size={13} />
+                    <span>{drawMode ? 'Drag on screenshot now…' : 'Draw custom CTA box'}</span>
+                  </button>
+                )}
+              </div>
             )}
 
             {source === 'upload' && !betLocked && (
@@ -537,7 +576,7 @@ export function S2CaptureScreen({
                             : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
                         }`}
                       >
-                        {cand.text?.slice(0, 28) || cid}
+                        {cand.text?.slice(0, 28) || (cid === 'cta_auto' ? 'Detected CTA button' : cid)}
                       </button>
                     );
                   })}
@@ -560,7 +599,7 @@ export function S2CaptureScreen({
                   <option value="">Select an element…</option>
                   {desktopElements.map((el) => (
                     <option key={el.id} value={el.id}>
-                      [{formatRole(el.role)}] {el.text ? el.text.slice(0, 48) : el.id}
+                      [{formatRole(el.role)}] {el.text ? el.text.slice(0, 48) : el.id === 'cta_auto' ? 'Detected CTA button' : el.id}
                     </option>
                   ))}
                 </select>
@@ -626,7 +665,13 @@ export function S2CaptureScreen({
               onClick={onContinue}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <span>{betLocked ? 'View Blind Bet' : 'Confirm CTA & continue'}</span>
+              <span>
+                {!selectedCtaId
+                  ? 'Select or draw a CTA to continue'
+                  : betLocked
+                    ? 'View Blind Bet'
+                    : 'Confirm CTA & continue'}
+              </span>
               <IconArrowRight size={15} />
             </button>
           </div>

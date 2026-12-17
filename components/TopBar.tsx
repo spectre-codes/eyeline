@@ -43,11 +43,12 @@ export function TopBar({
   onOpenDisclosure,
   onResetHome,
 }: TopBarProps) {
-  // Honest HUD mode label:
+  // Honest HUD mode label (relying directly on hudFromSteps().offline + offlineRounds):
   // - Replay exists: "Recorded run · <recordedAt> · <mode>"
   // - Live/unstarted: "no LLM call yet" (preserved from Claude Code)
-  // - Live offline: "Offline rules" (or rate-limited)
-  // - Live Groq LLM: "Groq <model> · <calls> calls · <tokens> tok"
+  // - Live Offline rules: "Offline rules · 0 tok" (or rate-limited)
+  // - Live Groq LLM: "Groq <model> · <calls> calls · <tokens> tok" (+ "· + offline rules" if mixed)
+  // - Live healthy early stop (0 LLM calls, 0 offline rounds): "No LLM needed · 0 tok"
   const activeModeLabel = (() => {
     if (!hud.hasAgentActivity) {
       if (hud.replay) {
@@ -57,14 +58,18 @@ export function TopBar({
       }
       return 'no LLM call yet';
     }
-    if (hud.offline || hud.llmCalls === 0) {
+    if (hud.offline) {
       return hud.offlineReason?.toLowerCase().includes('rate')
         ? 'Offline rules (rate-limited)'
         : 'Offline rules';
     }
-    return `Groq ${hud.model}`;
+    if (hud.llmCalls > 0) {
+      return `Groq ${hud.model}`;
+    }
+    return 'No LLM needed';
   })();
 
+  const isMixedLive = hud.hasAgentActivity && !hud.offline && hud.offlineRounds > 0 && hud.llmCalls > 0;
   const callsShown = hud.hasAgentActivity ? hud.llmCalls : hud.replay ? hud.replay.llmCalls : 0;
   const tokensShown = hud.hasAgentActivity
     ? hud.tokens
@@ -77,7 +82,7 @@ export function TopBar({
 
   const hudTooltip = hud.replay
     ? `Recorded run · ${formatRecordedAt(hud.replay.recordedAt)} · ${activeModeLabel}${showLlmCounts ? ` · ${callsShown} call${callsShown === 1 ? '' : 's'} · ${tokensShown.toLocaleString()} tok` : ''} · Click for full AI Disclosure`
-    : `${activeModeLabel} · Click for full AI Disclosure`;
+    : `${activeModeLabel}${showLlmCounts ? ` · ${callsShown} call${callsShown === 1 ? '' : 's'} · ${tokensShown.toLocaleString()} tok` : ''}${isMixedLive ? ' + offline rules' : ''} · Click for full AI Disclosure`;
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-[#0c0c0e]/95 backdrop-blur-sm">
@@ -227,6 +232,9 @@ export function TopBar({
                 <span className="font-mono text-zinc-200">
                   {tokensShown.toLocaleString()} tok
                 </span>
+                {isMixedLive && (
+                  <span className="hidden text-zinc-400 2xl:inline">+ offline rules</span>
+                )}
               </>
             ) : (
               <>

@@ -130,13 +130,17 @@ export function S7ExportScreen({
     const tokTotal = a ? a.tokens.in + a.tokens.out : 0;
 
     const agent = [
-      'Captured the page on desktop and mobile and mapped its elements',
+      session.source === 'upload'
+        ? 'Loaded your local desktop screenshot and detected layout blocks'
+        : 'Captured the page on desktop and mobile and mapped its elements',
       'Predicted first-glance attention with a model trained on real UI eye-tracking (0 tokens, in your browser)',
       a
         ? `Proposed ${hypCount} ${hypCount === 1 ? 'hypothesis' : 'hypotheses'} and tested ${varCount} ${varCount === 1 ? 'variant' : 'variants'}; ${rejCount} rejected by guardrails`
         : '',
       a
-        ? `Used ${a.llmModels.length ? a.llmModels.join(', ') : 'offline rules only'} (${tokTotal.toLocaleString('en-US')} ${tokTotal === 1 ? 'token' : 'tokens'})`
+        ? a.outcome === 'healthy' && a.rounds === 0 && a.llmModels.length === 0
+          ? 'Stopped without calling an LLM (0 tokens)'
+          : `Used ${a.llmModels.length ? a.llmModels.join(', ') : 'offline rules only'} (${tokTotal.toLocaleString('en-US')} ${tokTotal === 1 ? 'token' : 'tokens'})`
         : '',
       a?.stopReason ? a.stopReason : '',
       'Calculated the A/B sample size',
@@ -144,6 +148,7 @@ export function S7ExportScreen({
 
     const keptN = session.review ? session.review.decisions.filter((d) => d.keep).length : 0;
     const killedN = session.review ? session.review.decisions.filter((d) => !d.keep).length : 0;
+    const hadScores = (session.agent?.scores.length ?? 0) > 0;
 
     const human = [
       session.goal ? `Set the goal: "${session.goal.action}" and confirmed the CTA` : '',
@@ -151,7 +156,9 @@ export function S7ExportScreen({
         ? `Locked a blind bet at ${formatTimeWithSeconds(session.bet.lockedAt)} before seeing any prediction`
         : '',
       session.review
-        ? `Ranked variants by brand fit before seeing scores; kept ${keptN} ${keptN === 1 ? 'change' : 'changes'} and killed ${killedN} ${killedN === 1 ? 'change' : 'changes'} with reasons`
+        ? session.review.decisions.length === 0
+          ? 'Confirmed keeping the original page (no changes recommended)'
+          : `Ranked variants by brand fit${hadScores ? ' before seeing scores' : ''}; kept ${keptN} ${keptN === 1 ? 'change' : 'changes'} and killed ${killedN} ${killedN === 1 ? 'change' : 'changes'} with reasons`
         : '',
       session.review?.disagreement ? `Overrode the top score: "${session.review.disagreement.reason}"` : '',
       'Decides whether and when to run the A/B test and launch',
@@ -482,7 +489,14 @@ export function S7ExportScreen({
               </div>
             </div>
 
-            {combinedFromMultipleVariants && (
+            {session.source === 'upload' && keptCount > 0 ? (
+              <div className="mb-3 flex items-center gap-2 rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs text-zinc-300">
+                <IconAlert size={14} className="shrink-0 text-zinc-400" />
+                <span>
+                  Uploaded screenshots are not live-rendered — replace <span className="font-mono">[data-eyeline-id]</span> selectors with your page&apos;s selectors before testing.
+                </span>
+              </div>
+            ) : combinedFromMultipleVariants && (session.agent?.scores.length ?? 0) > 0 ? (
               <div
                 data-testid="combined-patch-warning"
                 className="mb-3 flex items-center gap-2 rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs text-zinc-300"
@@ -490,7 +504,7 @@ export function S7ExportScreen({
                 <IconAlert size={14} className="shrink-0 text-zinc-400" />
                 <span>Combined patch was not scored as a whole.</span>
               </div>
-            )}
+            ) : null}
 
             {keptCtaStats.length > 0 && (
               <div className="mb-3 space-y-1.5 rounded-lg bg-[#1a1a1f] px-3.5 py-2.5 text-xs">

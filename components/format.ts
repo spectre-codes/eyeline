@@ -1,5 +1,30 @@
-import type { GuardCheck, VariantCtaStats, VariantWithChecks } from '@/lib/contracts';
+import type { El, GuardCheck, OpId, VariantCtaStats, VariantWithChecks } from '@/lib/contracts';
+import { OP_LABELS } from '@/lib/contracts';
 import { formatDeltaPp, formatRelPct, formatSharePct } from '@/lib/engine/ctaStats';
+
+/** Human-readable label for a detected element (handles upload heuristic blocks cleanly). */
+export function formatBlockDetail(el?: El): string {
+  if (!el) return '';
+  if (el.text?.trim()) return `"${el.text.trim().slice(0, 40)}"`;
+  if (el.role === 'other') {
+    return `${el.id} (${Math.round(el.bbox[2])}×${Math.round(el.bbox[3])} px)`;
+  }
+  return '';
+}
+
+/** Deduplicate repeated op labels with count suffix, e.g. "Hide a distracting element above the fold (×3)". */
+export function summarizeOpLabels(opIds: OpId[]): string[] {
+  const counts = new Map<OpId, number>();
+  const order: OpId[] = [];
+  for (const id of opIds) {
+    if (!counts.has(id)) order.push(id);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return order.map((id) => {
+    const n = counts.get(id) ?? 1;
+    return n > 1 ? `${OP_LABELS[id]} (×${n})` : OP_LABELS[id];
+  });
+}
 
 /** Format ISO timestamp cleanly for replay provenance lines: "2026-12-17 14:58 UTC" */
 export function formatRecordedAt(iso: string): string {
@@ -121,6 +146,16 @@ export function summarizeGuardChecks(v: VariantWithChecks): GuardChip[] {
       label: 'Grounding',
       result: ground.result,
       title: ground.detail || ground.target,
+    });
+  }
+
+  // 5b. Protected declutter target (shown whenever evaluated)
+  const declutter = pickBest(checks.filter((c) => c.check === 'declutter_target'));
+  if (declutter && declutter.result !== 'n/a') {
+    out.push({
+      label: declutter.result === 'fail' ? 'Protected element' : 'Declutter target',
+      result: declutter.result,
+      title: declutter.detail || declutter.target,
     });
   }
 

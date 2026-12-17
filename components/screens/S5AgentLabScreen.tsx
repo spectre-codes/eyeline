@@ -13,7 +13,14 @@ import {
   type VariantWithChecks,
 } from '@/lib/contracts';
 import { formatSharePct } from '@/lib/engine/ctaStats';
-import { formatFairShare, formatIsoInText, formatRecordedAt, summarizeGuardChecks } from '../format';
+import {
+  formatBlockDetail,
+  formatFairShare,
+  formatIsoInText,
+  formatRecordedAt,
+  summarizeGuardChecks,
+  summarizeOpLabels,
+} from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import {
   IconAlert,
@@ -208,10 +215,16 @@ export function S5AgentLabScreen({
                 <>
                   <IconCheck size={11} className="text-emerald-400" />
                   <span>
-                    Agent complete · {agentResult?.rounds ?? 0} round{(agentResult?.rounds ?? 0) === 1 ? '' : 's'}
-                    {agentResult?.mode === 'llm' && agentResult.llmModels.length > 0
-                      ? ` · Groq ${agentResult.llmModels[0]}`
-                      : ' · Offline rules (0 tokens)'}
+                    {isHealthy && (agentResult?.rounds ?? 0) === 0 ? (
+                      'Agent complete · Healthy baseline (0 tokens)'
+                    ) : (
+                      <>
+                        Agent complete · {agentResult?.rounds ?? 0} round{(agentResult?.rounds ?? 0) === 1 ? '' : 's'}
+                        {agentResult?.llmModels && agentResult.llmModels.length > 0
+                          ? ` · Groq ${agentResult.llmModels[0]}`
+                          : ' · Offline rules (0 tokens)'}
+                      </>
+                    )}
                   </span>
                 </>
               )}
@@ -220,8 +233,11 @@ export function S5AgentLabScreen({
           <h1 className="text-xl font-semibold text-zinc-100">Agent Lab</h1>
           {!hideSubtitle && (
             <p className="mt-0.5 text-xs text-zinc-400">
-              Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and{' '}
-              {isDemo ? 'replayed from a recorded run' : 'rendered live'}. Variant scores stay locked until Double-Blind Review.
+              {isHealthy && variants.length === 0
+                ? 'Your CTA already clears the attention and contrast thresholds — no experiment needed.'
+                : source === 'upload'
+                  ? 'Hypotheses grounded in your metrics and filtered by WCAG/brand guardrails. Uploaded screenshots produce CSS patches without live page scoring.'
+                  : `Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and ${isDemo ? 'replayed from a recorded run' : 'rendered live'}. Variant scores stay locked until Double-Blind Review.`}
             </p>
           )}
         </div>
@@ -309,7 +325,10 @@ export function S5AgentLabScreen({
                 <span className="font-mono text-zinc-200">
                   {formatFairShare(agentResult.baselineFairShare)}
                 </span>
-                . Any variants below are optional.
+                .{' '}
+                {variants.length > 0
+                  ? 'Any variants below are optional.'
+                  : 'No experiment variants were generated; continue to log this decision.'}
               </p>
             </div>
           </div>
@@ -341,10 +360,16 @@ export function S5AgentLabScreen({
         </div>
       )}
 
-      {/* Main Stitch-style layout: Left sticky Agent Log Drawer (4 cols) | Center Hypotheses + Bottom Variant Tiles (8 cols) */}
+      {/* Main Stitch-style layout: Left sticky Agent Log Drawer | Center Hypotheses + Bottom Variant Tiles */}
       <div className="grid items-start gap-6 lg:grid-cols-12">
-        {/* Left: Always-visible sticky Agent Log Drawer (max-height = viewport, internal scroll + bottom padding) */}
-        <aside className="flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-[#131316] lg:sticky lg:top-[68px] lg:col-span-4 lg:max-h-[calc(100vh-84px)]">
+        {/* Left: Always-visible sticky Agent Log Drawer (expands cleanly when healthy with 0 variants) */}
+        <aside
+          className={`flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-[#131316] lg:sticky lg:top-[68px] lg:max-h-[calc(100vh-84px)] ${
+            isHealthy && hypotheses.length === 0 && variants.length === 0
+              ? 'lg:col-span-12'
+              : 'lg:col-span-4'
+          }`}
+        >
           <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 py-3">
             <div className="flex items-center gap-2">
               <IconTerminal size={14} className="text-zinc-400" />
@@ -398,7 +423,7 @@ export function S5AgentLabScreen({
                       <span>{s.ms} ms</span>
                     </div>
                   </div>
-                  <p className={`mt-1 leading-relaxed ${isGuardFail ? 'text-rose-300' : 'text-zinc-400'}`}>
+                  <p className={`mt-1 break-words leading-relaxed ${isGuardFail ? 'text-rose-300' : 'text-zinc-400'}`}>
                     {s.tool.startsWith('claims.') ? renderClaimsSummary(s.summary) : formatIsoInText(s.summary)}
                   </p>
                   {s.model && (
@@ -541,7 +566,7 @@ export function S5AgentLabScreen({
                                       <span className="text-zinc-500">
                                         {' '}
                                         ({formatRole(target.role)}
-                                        {target.text ? `: "${target.text.slice(0, 22)}"` : ''})
+                                        {formatBlockDetail(target) ? `: ${formatBlockDetail(target)}` : ''})
                                       </span>
                                     )}
                                   </span>
@@ -578,7 +603,7 @@ export function S5AgentLabScreen({
                 </div>
                 <span className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
                   <IconLock size={11} className="text-zinc-400" />
-                  Scores hidden until your review
+                  {source === 'upload' ? 'CSS patches only (upload mode)' : 'Scores hidden until your review'}
                 </span>
               </div>
 
@@ -637,7 +662,7 @@ export function S5AgentLabScreen({
                               <IconShield size={11} />
                               Rejected by guardrail
                             </span>
-                          ) : isRenderFailed ? (
+                          ) : isRenderFailed || source === 'upload' ? (
                             <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-xs text-zinc-400">
                               CSS patch only
                             </span>
@@ -720,10 +745,10 @@ export function S5AgentLabScreen({
                           <div className="flex flex-1 flex-col justify-between p-4">
                             <div className="space-y-2">
                               <div className="text-xs font-medium text-zinc-200">
-                                {v.ops.map((o) => OP_LABELS[o.opId]).join(' + ')}
+                                {summarizeOpLabels(v.ops.map((o) => o.opId)).join(' + ')}
                               </div>
                               {v.css && (
-                                <pre className="eyeline-scroll max-h-36 overflow-auto rounded-lg bg-[#1a1a1f] p-3 font-mono text-[11px] text-zinc-300">
+                                <pre className="eyeline-scroll max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[#1a1a1f] p-3 font-mono text-[11px] text-zinc-300">
                                   {v.css}
                                 </pre>
                               )}
