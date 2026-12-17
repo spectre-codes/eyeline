@@ -1,14 +1,19 @@
 'use client';
 import { useState } from 'react';
-import type {
-  AgentResult,
-  AgentStep,
-  El,
-  Metric,
-  RunSource,
-  Variant,
+import {
+  METRIC,
+  OP_LABELS,
+  type AgentResult,
+  type AgentStep,
+  type DemoRun,
+  type El,
+  type Metric,
+  type Perception,
+  type RunSource,
+  type VariantWithChecks,
 } from '@/lib/contracts';
-import { OP_LABELS } from '@/lib/contracts';
+import { formatSharePct } from '@/lib/engine/ctaStats';
+import { formatFairShare, formatRecordedAt, summarizeGuardChecks } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import {
   IconAlert,
@@ -33,9 +38,15 @@ export type S5AgentLabScreenProps = {
   steps: AgentStep[];
   agentResult: AgentResult | null;
   previewAgent?: AgentResult | null;
+  baselinePerception?: Perception;
   baselineMetrics: Metric[];
+  ctaElId?: string;
   elements: El[];
   hideSubtitle?: boolean;
+  recordedSets?: DemoRun['recordedSets'];
+  recordedSetMode?: 'llm' | 'offline';
+  reviewLocked?: boolean;
+  onSwitchRecordedSet?: (mode: 'llm' | 'offline') => void;
   onSkipDemoReplay?: () => void;
   onContinueToReview: () => void;
 };
@@ -50,6 +61,41 @@ function toolIcon(tool: string) {
   return <IconTerminal size={13} className="text-zinc-400" />;
 }
 
+function GuardCheckStrip({ variant }: { variant: VariantWithChecks }) {
+  const chips = summarizeGuardChecks(variant);
+  if (!chips.length) return null;
+  return (
+    <div
+      data-testid={`guard-checks-${variant.id}`}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-zinc-800/70 bg-[#101014] px-3.5 py-2 text-[11px]"
+    >
+      {chips.map((c, idx) => (
+        <span key={`${c.label}-${idx}`} className="inline-flex items-center gap-1" title={c.title}>
+          <span
+            className={
+              c.result === 'fail'
+                ? 'font-medium text-rose-300'
+                : c.result === 'pass'
+                  ? 'text-zinc-300'
+                  : 'text-zinc-500'
+            }
+          >
+            {c.label}{' '}
+            {c.result === 'pass' ? (
+              <span className="text-emerald-400">✓</span>
+            ) : c.result === 'fail' ? (
+              <span className="text-rose-400">✗</span>
+            ) : (
+              <span className="text-zinc-600">n/a</span>
+            )}
+          </span>
+          {idx < chips.length - 1 && <span className="text-zinc-700">·</span>}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function S5AgentLabScreen({
   source,
   isDemo,
@@ -57,19 +103,29 @@ export function S5AgentLabScreen({
   steps,
   agentResult,
   previewAgent,
+  baselinePerception,
   baselineMetrics,
+  ctaElId,
   elements,
   hideSubtitle = false,
+  recordedSets,
+  recordedSetMode = 'llm',
+  reviewLocked = false,
+  onSwitchRecordedSet,
   onSkipDemoReplay,
   onContinueToReview,
 }: S5AgentLabScreenProps) {
-  const [zoomVariant, setZoomVariant] = useState<Variant | null>(null);
+  const [zoomVariant, setZoomVariant] = useState<VariantWithChecks | null>(null);
 
   const metricById = new Map(baselineMetrics.map((m) => [m.id, m]));
   const elById = new Map(elements.map((e) => [e.id, e]));
+  const ctaShareRow = ctaElId
+    ? baselinePerception?.elShares.find((s) => s.id === ctaElId)
+    : undefined;
 
   // Progressive streaming reveal during demo replay
   const effectiveAgent = agentResult ?? previewAgent ?? null;
+  const isHealthy = Boolean(agentResult && agentResult.outcome === 'healthy');
   const hasDiagnosed = Boolean(
     agentResult || steps.some((s) => s.tool === 'rules.diagnose' || s.tool === 'llm.diagnose'),
   );
@@ -86,14 +142,14 @@ export function S5AgentLabScreen({
   const hypotheses = hasDiagnosed
     ? (effectiveAgent?.hypotheses ?? []).filter((h) => hasReflected || !h.id.startsWith('r'))
     : [];
-  const visibleVariants = hasGuarded
+  const visibleVariants: VariantWithChecks[] = hasGuarded
     ? (effectiveAgent?.variants ?? []).filter((v) => {
         if (agentResult) return true;
         const hypId = effectiveAgent?.variantHypothesis[v.id] ?? '';
         return hasReflected || !hypId.startsWith('r');
       })
     : [];
-  const variants = visibleVariants.map((v) => {
+  const variants: VariantWithChecks[] = visibleVariants.map((v) => {
     if (agentResult || v.status === 'rejected') return v;
     const hypId = effectiveAgent?.variantHypothesis[v.id] ?? '';
     const needsRound2Render = hypId.startsWith('r');
@@ -101,11 +157,19 @@ export function S5AgentLabScreen({
     return isRendered ? v : { ...v, shot: undefined };
   });
   const rejectedCount = variants.filter((v) => v.status === 'rejected').length;
-  const okCount = variants.filter((v) => v.status === 'ok').length;
+  const activeReplay = agentResult?.replay ?? previewAgent?.replay ?? null;
+  const hasDualRecordedSets = Boolean(recordedSets?.llm && recordedSets?.offline && onSwitchRecordedSet);
+
+  const guardrailSummaryLabel =
+    rejectedCount > 0
+      ? `${rejectedCount} rejected by guardrails`
+      : variants.length > 0
+        ? 'All variants passed guardrails'
+        : '';
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
-      {/* Header (max one small neutral status pill) */}
+      {/* Header (max one small neutral status pill + optional recordedSets toggle) */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="mb-1.5 flex items-center gap-2">
@@ -119,9 +183,10 @@ export function S5AgentLabScreen({
                 <>
                   <IconCheck size={11} className="text-emerald-400" />
                   <span>
-                    Agent complete · {agentResult?.rounds ?? 1} round{(agentResult?.rounds ?? 1) > 1 ? 's' : ''}
-                    {agentResult?.mode === 'offline' ? ' · Offline rules (0 tokens)' : ''}
-                    {agentResult?.replay ? ` · Recorded ${agentResult.replay.recordedAt.slice(0, 16).replace('T', ' ')} UTC (replay, no live calls)` : ''}
+                    Agent complete · {agentResult?.rounds ?? 0} round{(agentResult?.rounds ?? 0) === 1 ? '' : 's'}
+                    {agentResult?.mode === 'llm' && agentResult.llmModels.length > 0
+                      ? ` · Groq ${agentResult.llmModels[0]}`
+                      : ' · Offline rules (0 tokens)'}
                   </span>
                 </>
               )}
@@ -130,12 +195,53 @@ export function S5AgentLabScreen({
           <h1 className="text-xl font-semibold text-zinc-100">Agent Lab</h1>
           {!hideSubtitle && (
             <p className="mt-0.5 text-xs text-zinc-400">
-              Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and {isDemo ? 'replayed from a recorded run' : 'rendered live'}. Variant scores stay locked until Double-Blind Review.
+              Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and{' '}
+              {isDemo ? 'replayed from a recorded run' : 'rendered live'}. Variant scores stay locked until Double-Blind Review.
             </p>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Recorded run switcher (Groq LLM vs Offline rules fallback) */}
+          {hasDualRecordedSets && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-zinc-400">Recorded with:</span>
+              <div
+                role="group"
+                aria-label="Recorded run mode"
+                data-testid="recorded-set-toggle"
+                className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5"
+              >
+                <button
+                  type="button"
+                  disabled={running || reviewLocked}
+                  title={reviewLocked ? 'Review already sealed for this run' : 'Show recorded Groq LLM run'}
+                  onClick={() => onSwitchRecordedSet?.('llm')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    recordedSetMode === 'llm'
+                      ? 'bg-amber-500/20 text-amber-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Groq LLM
+                </button>
+                <button
+                  type="button"
+                  disabled={running || reviewLocked}
+                  title={reviewLocked ? 'Review already sealed for this run' : 'Show recorded deterministic offline rules run'}
+                  onClick={() => onSwitchRecordedSet?.('offline')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    recordedSetMode === 'offline'
+                      ? 'bg-amber-500/20 text-amber-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Offline rules
+                </button>
+              </div>
+            </div>
+          )}
+
           {running && isDemo && onSkipDemoReplay && (
             <button
               type="button"
@@ -152,11 +258,50 @@ export function S5AgentLabScreen({
             onClick={onContinueToReview}
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <span>Start Double-Blind Review</span>
+            <span>{isHealthy ? 'Continue to Review' : 'Start Double-Blind Review'}</span>
             <IconArrowRight size={15} />
           </button>
         </div>
       </div>
+
+      {/* Healthy outcome card OR stopReason summary strip */}
+      {isHealthy && agentResult && (
+        <div
+          data-testid="healthy-outcome-card"
+          className="mb-5 rounded-xl border border-emerald-500/30 bg-[#131316] p-5"
+        >
+          <div className="flex items-start gap-3">
+            <IconCheck size={18} className="mt-0.5 shrink-0 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">No changes recommended</h2>
+              {agentResult.stopReason && (
+                <p className="mt-1 text-xs leading-relaxed text-zinc-300">
+                  {agentResult.stopReason}
+                </p>
+              )}
+              <p className="mt-1.5 text-xs text-zinc-400">
+                Original CTA fair share:{' '}
+                <span className="font-mono text-zinc-200">
+                  {formatFairShare(agentResult.baselineFairShare)}
+                </span>
+                . Any variants below are optional.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!isHealthy && agentResult?.stopReason && (
+        <div
+          data-testid="agent-stop-reason"
+          className="mb-5 flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-[#131316] px-4 py-3 text-xs text-zinc-300"
+        >
+          <IconFlask size={14} className="mt-0.5 shrink-0 text-emerald-400" />
+          <span>
+            <strong className="font-medium text-zinc-200">Agent summary:</strong> {agentResult.stopReason}
+          </span>
+        </div>
+      )}
 
       {/* Upload mode explicit banner */}
       {source === 'upload' && (
@@ -189,6 +334,17 @@ export function S5AgentLabScreen({
             data-testid="agent-log-drawer"
             className="eyeline-scroll flex-1 divide-y divide-zinc-800/60 overflow-y-auto"
           >
+            {/* First line when replaying a recorded run */}
+            {activeReplay && (
+              <div
+                data-testid="agent-log-replay-note"
+                className="bg-[#18181d] px-4 py-2.5 text-xs text-zinc-300"
+              >
+                Recorded run from{' '}
+                <span className="font-mono text-zinc-100">{formatRecordedAt(activeReplay.recordedAt)}</span>, replayed, no live calls
+              </div>
+            )}
+
             {steps.length === 0 && running && (
               <div className="flex items-center gap-2.5 p-4 text-xs text-zinc-400">
                 <IconSpinner size={14} className="text-zinc-300" />
@@ -247,280 +403,316 @@ export function S5AgentLabScreen({
         {/* Right / Center: Hypotheses + Variant Tiles */}
         <div className="space-y-6 lg:col-span-8">
           {/* Hypotheses section */}
-          <section aria-labelledby="hypotheses-heading">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 id="hypotheses-heading" className="text-xs font-medium text-zinc-400">
-                Hypotheses (<span className="font-mono">{hypotheses.length}</span>)
-              </h2>
-              <span className="text-xs text-zinc-500">
-                Every claim cites measured metrics (M1–M7)
-              </span>
-            </div>
-
-            {hypotheses.length === 0 ? (
-              <div className="grid gap-3 md:grid-cols-2">
-                {[1, 2].map((n) => (
-                  <div
-                    key={n}
-                    className="h-36 animate-pulse rounded-xl border border-zinc-800 bg-[#131316] p-4"
-                  >
-                    <div className="h-3 w-24 rounded bg-zinc-800" />
-                    <div className="mt-3 h-3 w-full rounded bg-zinc-800/70" />
-                    <div className="mt-2 h-3 w-4/5 rounded bg-zinc-800/70" />
-                  </div>
-                ))}
+          {(!isHealthy || hypotheses.length > 0) && (
+            <section aria-labelledby="hypotheses-heading">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 id="hypotheses-heading" className="text-xs font-medium text-zinc-400">
+                  Hypotheses (<span className="font-mono">{hypotheses.length}</span>)
+                  {isHealthy ? ' · Optional' : ''}
+                </h2>
+                <span className="text-xs text-zinc-500">
+                  Every claim cites measured metrics (M1–M7)
+                </span>
               </div>
-            ) : (
-              <div className="grid gap-3 md:grid-cols-2">
-                {hypotheses.map((h) => {
-                  const isCopy = h.kind === 'copy';
-                  return (
-                    <article
-                      key={h.id}
-                      className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-4"
+
+              {hypotheses.length === 0 ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {[1, 2].map((n) => (
+                    <div
+                      key={n}
+                      className="h-36 animate-pulse rounded-xl border border-zinc-800 bg-[#131316] p-4"
                     >
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-zinc-300">
-                            Hypothesis {h.id.toUpperCase()}
-                          </span>
-                          {/* Delete zero-information "Attention" badge: tag ONLY Copy */}
-                          {isCopy && (
-                            <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-300">
-                              Copy
+                      <div className="h-3 w-24 rounded bg-zinc-800" />
+                      <div className="mt-3 h-3 w-full rounded bg-zinc-800/70" />
+                      <div className="mt-2 h-3 w-4/5 rounded bg-zinc-800/70" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {hypotheses.map((h) => {
+                    const isCopy = h.kind === 'copy';
+                    return (
+                      <article
+                        key={h.id}
+                        className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-4"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-zinc-300">
+                              Hypothesis {h.id.toUpperCase()}
                             </span>
-                          )}
-                        </div>
-
-                        <p className="mt-2 text-xs leading-relaxed text-zinc-200">{h.claim}</p>
-
-                        {/* Evidence metric chips (neutral sans + mono value) */}
-                        <div className="mt-3 flex flex-wrap gap-1.5">
-                          {h.evidenceMetricIds.map((mid) => {
-                            const m = metricById.get(mid);
-                            return (
-                              <span
-                                key={mid}
-                                className="inline-flex items-center gap-1.5 rounded-md bg-[#1a1a1f] px-2 py-0.5 text-xs text-zinc-300"
-                              >
-                                <span className="font-medium text-zinc-200">{mid}</span>
-                                {m && (
-                                  <span className="text-zinc-400">
-                                    {m.label.split('(')[0].trim()}{' '}
-                                    <span className="font-mono text-zinc-200">
-                                      {m.value}
-                                      {m.unit && !m.unit.startsWith('of') ? m.unit : ''}
-                                    </span>
-                                  </span>
-                                )}
+                            {isCopy && (
+                              <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-300">
+                                Copy
                               </span>
-                            );
-                          })}
-                        </div>
-                      </div>
+                            )}
+                          </div>
 
-                      {/* Plain-words operations list */}
-                      <div className="mt-3.5 border-t border-zinc-800/80 pt-3">
-                        <ul className="space-y-1 text-xs text-zinc-400">
-                          {h.ops.map((op, i) => {
-                            const target = elById.get(op.targetElId);
-                            return (
-                              <li key={`${op.opId}-${i}`} className="flex items-start gap-1.5">
-                                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-zinc-500" />
-                                <span>
-                                  <span className="text-zinc-200">{OP_LABELS[op.opId]}</span>
-                                  {target && (
-                                    <span className="text-zinc-500">
-                                      {' '}
-                                      ({formatRole(target.role)}
-                                      {target.text ? `: "${target.text.slice(0, 22)}"` : ''})
+                          <p className="mt-2 text-xs leading-relaxed text-zinc-200">{h.claim}</p>
+
+                          {/* Evidence metric chips formatted via ctaStats helpers */}
+                          <div className="mt-3 flex flex-wrap gap-1.5">
+                            {h.evidenceMetricIds.map((mid) => {
+                              const m = metricById.get(mid);
+                              const isM1 = mid === METRIC.cta_share;
+                              const isShare =
+                                isM1 || mid === METRIC.headline_share || mid === METRIC.leak_share;
+                              const valLabel = isM1 && ctaShareRow
+                                ? formatSharePct(ctaShareRow.share * 100)
+                                : m
+                                  ? isShare
+                                    ? formatSharePct(m.value)
+                                    : `${m.value}${m.unit && !m.unit.startsWith('of') ? m.unit : ''}`
+                                  : '';
+                              const fairSuffix =
+                                isM1 && effectiveAgent?.baselineFairShare !== undefined
+                                  ? ` · ${formatFairShare(effectiveAgent.baselineFairShare)} fair share`
+                                  : '';
+                              return (
+                                <span
+                                  key={mid}
+                                  className="inline-flex items-center gap-1.5 rounded-md bg-[#1a1a1f] px-2 py-0.5 text-xs text-zinc-300"
+                                >
+                                  <span className="font-medium text-zinc-200">{mid}</span>
+                                  {m && (
+                                    <span className="text-zinc-400">
+                                      {m.label.split('(')[0].trim()}{' '}
+                                      <span className="font-mono text-zinc-200">
+                                        {valLabel}
+                                        {fairSuffix}
+                                      </span>
                                     </span>
                                   )}
                                 </span>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        {isCopy && (
-                          <p className="mt-2 text-xs text-zinc-400">
-                            Checked for page grounding, length, and manipulative wording — never scored by the pixel attention model.
-                          </p>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Plain-words operations list */}
+                        <div className="mt-3.5 border-t border-zinc-800/80 pt-3">
+                          <ul className="space-y-1 text-xs text-zinc-400">
+                            {h.ops.map((op, i) => {
+                              const target = elById.get(op.targetElId);
+                              return (
+                                <li key={`${op.opId}-${i}`} className="flex items-start gap-1.5">
+                                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-zinc-500" />
+                                  <span>
+                                    <span className="text-zinc-200">{OP_LABELS[op.opId]}</span>
+                                    {target && (
+                                      <span className="text-zinc-500">
+                                        {' '}
+                                        ({formatRole(target.role)}
+                                        {target.text ? `: "${target.text.slice(0, 22)}"` : ''})
+                                      </span>
+                                    )}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                          {isCopy && (
+                            <p className="mt-2 text-xs text-zinc-400">
+                              Checked for page grounding, length, and manipulative wording — never scored by the pixel attention model.
+                            </p>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Bottom: Variant Tiles (scores strictly hidden!) */}
-          <section aria-labelledby="variants-heading">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <h2 id="variants-heading" className="text-xs font-medium text-zinc-400">
-                  Guarded variants (<span className="font-mono">{variants.length}</span>)
-                </h2>
-                {variants.length > 0 && (
-                  <span className="text-xs text-zinc-500">
-                    <span className="font-mono">{okCount}</span> passed ·{' '}
-                    <span className="font-mono">{rejectedCount}</span> rejected by guardrail
-                  </span>
-                )}
+          {(!isHealthy || variants.length > 0) && (
+            <section aria-labelledby="variants-heading">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <h2 id="variants-heading" className="text-xs font-medium text-zinc-400">
+                    Guarded variants (<span className="font-mono">{variants.length}</span>)
+                    {isHealthy ? ' · Optional' : ''}
+                  </h2>
+                  {guardrailSummaryLabel && (
+                    <span className="text-xs text-zinc-500">{guardrailSummaryLabel}</span>
+                  )}
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
+                  <IconLock size={11} className="text-zinc-400" />
+                  Scores hidden until your review
+                </span>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
-                <IconLock size={11} className="text-zinc-400" />
-                Scores hidden until your review
-              </span>
-            </div>
 
-            {variants.length === 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {[1, 2, 3].map((n) => (
-                  <div
-                    key={n}
-                    className="flex flex-col items-center justify-center rounded-xl border border-zinc-800 bg-[#131316] p-8 text-center"
-                  >
-                    <IconSpinner size={20} className="text-zinc-300" />
-                    <span className="mt-2.5 text-xs text-zinc-400">Building &amp; checking variant…</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {variants.map((v) => {
-                  const isRejected = v.status === 'rejected';
-                  const isRenderFailed = v.status === 'render_failed';
-                  const hypId = effectiveAgent?.variantHypothesis[v.id];
-                  const hyp = hypotheses.find((h) => h.id === hypId);
-                  const isCopy = hyp?.kind === 'copy';
-                  const awaitingRender = running && !isRejected && !v.shot && source !== 'upload';
-
-                  return (
+              {variants.length === 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {[1, 2, 3].map((n) => (
                     <div
-                      key={v.id}
-                      data-testid={`variant-tile-${v.id}`}
-                      className={`flex flex-col overflow-hidden rounded-xl border ${
-                        isRejected
-                          ? 'border-rose-500/35 bg-rose-950/10 sm:col-span-2'
-                          : 'border-zinc-800 bg-[#131316]'
-                      }`}
+                      key={n}
+                      className="flex flex-col items-center justify-center rounded-xl border border-zinc-800 bg-[#131316] p-8 text-center"
                     >
-                      {/* Variant header */}
-                      <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 px-4 py-2.5">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-zinc-100">
-                            Variant {v.id.toUpperCase()}
-                          </span>
-                          {isCopy && (
-                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs font-medium text-sky-300">
-                              Copy
+                      <IconSpinner size={20} className="text-zinc-300" />
+                      <span className="mt-2.5 text-xs text-zinc-400">Building &amp; checking variant…</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {variants.map((v) => {
+                    const isRejected = v.status === 'rejected';
+                    const isRenderFailed = v.status === 'render_failed';
+                    const hypId = effectiveAgent?.variantHypothesis[v.id];
+                    const hyp = hypotheses.find((h) => h.id === hypId);
+                    const isCopy = hyp?.kind === 'copy';
+                    const awaitingRender = running && !isRejected && !v.shot && source !== 'upload';
+
+                    return (
+                      <div
+                        key={v.id}
+                        data-testid={`variant-tile-${v.id}`}
+                        className={`flex flex-col overflow-hidden rounded-xl border ${
+                          isRejected
+                            ? 'border-rose-500/35 bg-rose-950/10 sm:col-span-2'
+                            : 'border-zinc-800 bg-[#131316]'
+                        }`}
+                      >
+                        {/* Variant header */}
+                        <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 px-4 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-zinc-100">
+                              Variant {v.id.toUpperCase()}
+                            </span>
+                            {isCopy && (
+                              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs font-medium text-sky-300">
+                                Copy
+                              </span>
+                            )}
+                            {isHealthy && (
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-400">
+                                Optional
+                              </span>
+                            )}
+                          </div>
+
+                          {isRejected ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-0.5 text-xs font-medium text-rose-300">
+                              <IconShield size={11} />
+                              Rejected by guardrail
+                            </span>
+                          ) : isRenderFailed ? (
+                            <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-xs text-zinc-400">
+                              CSS patch only
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#1a1a1f] px-2 py-0.5 text-xs text-zinc-400">
+                              <IconLock size={10} />
+                              Score hidden
                             </span>
                           )}
                         </div>
 
+                        {/* Preview body */}
                         {isRejected ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-0.5 text-xs font-medium text-rose-300">
-                            <IconShield size={11} />
-                            Rejected by guardrail
-                          </span>
-                        ) : isRenderFailed ? (
-                          <span className="rounded-md bg-zinc-900 px-2 py-0.5 text-xs text-zinc-400">
-                            CSS patch only
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[#1a1a1f] px-2 py-0.5 text-xs text-zinc-400">
-                            <IconLock size={10} />
-                            Score hidden
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Preview body */}
-                      {isRejected ? (
-                        <div className="flex flex-1 flex-col justify-between p-4">
-                          <div className="rounded-lg bg-rose-950/35 p-3">
-                            <div className="text-xs font-medium text-rose-300">
-                              Blocked before rendering
-                            </div>
-                            <ul className="mt-1.5 space-y-1 text-xs text-rose-200/90">
-                              {v.reasons.map((r, i) => (
-                                <li key={i} className="flex items-start gap-1.5">
-                                  <IconX size={13} className="mt-0.5 shrink-0 text-rose-400" />
-                                  <span>{r}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                          <div className="mt-3 text-xs text-zinc-400">
-                            Proposed ops: {v.ops.map((o) => OP_LABELS[o.opId]).join(' · ')}
-                          </div>
-                        </div>
-                      ) : awaitingRender ? (
-                        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                          <IconSpinner size={20} className="text-zinc-300" />
-                          <span className="mt-2.5 text-xs text-zinc-400">
-                            {isDemo ? `Replaying the recorded render of variant ${v.id.toUpperCase()}…` : `Rendering variant ${v.id.toUpperCase()} on the live page…`}
-                          </span>
-                        </div>
-                      ) : v.shot ? (
-                        <div className="flex flex-1 flex-col">
-                          <button
-                            type="button"
-                            onClick={() => setZoomVariant(v)}
-                            className="group relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/80 bg-zinc-950 text-left"
-                            title="Click to inspect full screenshot"
-                          >
-                            <img
-                              src={v.shot.dataUrl}
-                              alt={`Rendered variant ${v.id}`}
-                              className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.015]"
-                            />
-                            <span className="absolute right-2 bottom-2 rounded-md bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100">
-                              Click to inspect
-                            </span>
-                          </button>
-                          <div className="p-3.5 text-xs text-zinc-300">
-                            <ul className="space-y-1">
-                              {v.ops.map((o, i) => (
-                                <li key={`${o.opId}-${i}`} className="flex items-center gap-1.5">
-                                  <span className="h-1 w-1 rounded-full bg-zinc-500" />
-                                  <span>{OP_LABELS[o.opId]}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-1 flex-col justify-between p-4">
-                          <div className="space-y-2">
-                            <div className="text-xs font-medium text-zinc-200">
-                              {v.ops.map((o) => OP_LABELS[o.opId]).join(' + ')}
-                            </div>
-                            {v.css && (
-                              <pre className="eyeline-scroll max-h-36 overflow-auto rounded-lg bg-[#1a1a1f] p-3 font-mono text-[11px] text-zinc-300">
-                                {v.css}
-                              </pre>
-                            )}
-                            {v.textChanges.length > 0 && (
-                              <div className="space-y-1.5 rounded-lg bg-[#1a1a1f] p-3 text-xs">
-                                {v.textChanges.map((tc, i) => (
-                                  <div key={i}>
-                                    <div className="text-zinc-500 line-through">{tc.from}</div>
-                                    <div className="text-emerald-300">{tc.to}</div>
-                                  </div>
-                                ))}
+                          <div className="flex flex-1 flex-col justify-between p-4">
+                            <div className="rounded-lg bg-rose-950/35 p-3">
+                              <div className="text-xs font-medium text-rose-300">
+                                Blocked before rendering
                               </div>
-                            )}
+                              <ul className="mt-1.5 space-y-1 text-xs text-rose-200/90">
+                                {v.reasons.map((r, i) => (
+                                  <li key={i} className="flex items-start gap-1.5">
+                                    <IconX size={13} className="mt-0.5 shrink-0 text-rose-400" />
+                                    <span>{r}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div className="mt-3 text-xs text-zinc-400">
+                              Proposed ops: {v.ops.map((o) => OP_LABELS[o.opId]).join(' · ')}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                        ) : awaitingRender ? (
+                          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                            <IconSpinner size={20} className="text-zinc-300" />
+                            <span className="mt-2.5 text-xs text-zinc-400">
+                              {isDemo
+                                ? `Replaying the recorded render of variant ${v.id.toUpperCase()}…`
+                                : `Rendering variant ${v.id.toUpperCase()} on the live page…`}
+                            </span>
+                          </div>
+                        ) : v.shot ? (
+                          <div className="flex flex-1 flex-col">
+                            <button
+                              type="button"
+                              onClick={() => setZoomVariant(v)}
+                              className="group relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/80 bg-zinc-950 text-left"
+                              title="Click to inspect full screenshot"
+                            >
+                              <img
+                                src={v.shot.dataUrl}
+                                alt={`Rendered variant ${v.id}`}
+                                className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.015]"
+                              />
+                              <span className="absolute right-2 bottom-2 rounded-md bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100">
+                                Click to inspect
+                              </span>
+                            </button>
+                            <div className="flex-1 p-3.5 text-xs text-zinc-300">
+                              <ul className="space-y-1">
+                                {v.ops.map((o, i) => (
+                                  <li key={`${o.opId}-${i}`} className="flex items-center gap-1.5">
+                                    <span className="h-1 w-1 rounded-full bg-zinc-500" />
+                                    <span>{OP_LABELS[o.opId]}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                              {v.textChanges.length > 0 && (
+                                <div className="mt-2.5 rounded-lg bg-[#1a1a1f] p-2.5 text-xs">
+                                  {v.textChanges.map((tc, i) => (
+                                    <div key={i}>
+                                      <div className="text-zinc-500 line-through">{tc.from}</div>
+                                      <div className="text-zinc-200">{tc.to}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-1 flex-col justify-between p-4">
+                            <div className="space-y-2">
+                              <div className="text-xs font-medium text-zinc-200">
+                                {v.ops.map((o) => OP_LABELS[o.opId]).join(' + ')}
+                              </div>
+                              {v.css && (
+                                <pre className="eyeline-scroll max-h-36 overflow-auto rounded-lg bg-[#1a1a1f] p-3 font-mono text-[11px] text-zinc-300">
+                                  {v.css}
+                                </pre>
+                              )}
+                              {v.textChanges.length > 0 && (
+                                <div className="space-y-1.5 rounded-lg bg-[#1a1a1f] p-3 text-xs">
+                                  {v.textChanges.map((tc, i) => (
+                                    <div key={i}>
+                                      <div className="text-zinc-500 line-through">{tc.from}</div>
+                                      <div className="text-emerald-300">{tc.to}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Compact per-variant guardrail check row (always visible on every variant card) */}
+                        <GuardCheckStrip variant={v} />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
 

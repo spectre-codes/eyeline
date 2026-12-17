@@ -51,17 +51,17 @@ const DEMO_META: Record<
   brewly: {
     thumb: '/demo/brewly/desktop.jpg',
     tag: '2-minute guided demo',
-    detail: 'Weak CTA next to a loud hero illustration. Guardrail rejects one off-palette fix.',
+    detail: 'Coffee subscription page with a muted CTA beside a large hero illustration.',
   },
   ledgerly: {
     thumb: '/demo/ledgerly/desktop.jpg',
-    tag: '2-round reflection',
-    detail: 'Busy navigation, badges, and a dense logo cloud. Agent reflects once to lift CTA.',
+    tag: 'B2B SaaS',
+    detail: 'Invoicing page with busy navigation, badges, and a dense logo cloud.',
   },
   pulse: {
     thumb: '/demo/pulse/desktop.jpg',
     tag: 'Control page',
-    detail: 'Clean layout with strong hierarchy for baseline comparison.',
+    detail: 'Clean layout with clear visual hierarchy for baseline comparison.',
   },
 };
 

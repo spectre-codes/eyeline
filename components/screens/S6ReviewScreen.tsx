@@ -12,8 +12,9 @@ import type {
 } from '@/lib/contracts';
 import { METRIC, OP_LABELS } from '@/lib/contracts';
 import { topScoredVariant } from '@/lib/agent/run';
-import { formatRelPct } from '@/lib/engine/ctaStats';
+import { formatDeltaPp, formatRelPct, formatSharePct } from '@/lib/engine/ctaStats';
 import { reasonQuality } from '@/lib/run/session';
+import { formatFairShare, formatVariantPillDelta } from '../format';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import { formatTimeShort } from '../TopBar';
 import type { VariantPerceptionsMap } from '../types';
@@ -51,15 +52,17 @@ type DraftDecision = {
 
 const opKey = (variantId: string, opId: OpId, idx: number) => `${variantId}::${opId}::${idx}`;
 
-/** CTA relative-change label from agent.ctaStats: one rounding rule (|Δ| < 0.005 pp → "no change"). */
-function ctaRelLabel(agent: AgentResult, variantId: string, suffix = 'CTA'): string {
-  const st = agent.ctaStats?.find((s) => s.variantId === variantId);
-  if (st) return st.noChange ? `${suffix}: no change` : `${formatRelPct(st)} ${suffix}`;
-  const rel = agent.scores.find((s) => s.variantId === variantId)?.deltas.M1_rel ?? 0;
-  return rel === 0 ? `${suffix}: no change` : `${rel > 0 ? '+' : '−'}${Math.abs(Math.round(rel * 100))}% ${suffix}`;
+/** Look up VariantCtaStats for a variant from agent.ctaStats (zero recomputation). */
+function ctaStatsOf(agent: AgentResult, variantId: string) {
+  return agent.ctaStats?.find((s) => s.variantId === variantId);
 }
 
-function formatMetricVal(value: number, unit?: string): string {
+function formatMetricVal(value: number, unit?: string, metricId?: string): string {
+  const isShare =
+    metricId === METRIC.cta_share ||
+    metricId === METRIC.headline_share ||
+    metricId === METRIC.leak_share;
+  if (isShare) return formatSharePct(value);
   if (!unit) return String(value);
   return unit === '%' || unit === ':1' ? `${value}${unit}` : `${value} ${unit}`;
 }
@@ -497,7 +500,9 @@ export function S6ReviewScreen({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-zinc-400">Inspecting variant:</span>
                   {agent.scores.map((sc) => {
-                    const rel = sc.deltas.M1_rel ?? 0;
+                    const st = ctaStatsOf(agent, sc.variantId);
+                    const deltaPp = st ? st.ctaDeltaPp : (sc.deltas.M1 ?? 0);
+                    const isNoChange = st ? st.noChange : deltaPp === 0;
                     const isTop = sc.variantId === topScoreId;
                     const isUserFirst = sc.variantId === userPick;
                     return (
@@ -512,8 +517,17 @@ export function S6ReviewScreen({
                         }`}
                       >
                         <span className="font-semibold">{sc.variantId.toUpperCase()}</span>
-                        <span className={`font-mono ${rel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {ctaRelLabel(agent, sc.variantId)}
+                        <span className="text-zinc-600">·</span>
+                        <span
+                          className={`font-mono ${
+                            isNoChange
+                              ? 'font-sans text-zinc-400'
+                              : deltaPp > 0
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                          }`}
+                        >
+                          {st ? formatVariantPillDelta(st) : `CTA ${formatDeltaPp(deltaPp)}`}
                         </span>
                         {isTop && (
                           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200">
@@ -542,87 +556,158 @@ export function S6ReviewScreen({
               {/* Right Stats Panel (inner rows: bg shift, no second border) */}
               <aside className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-5 lg:col-span-4">
                 <div>
-                  <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
-                    <div>
-                      <h2 className="text-xs font-medium text-zinc-200">
-                        Predicted shift · {activeCompareVariant.id.toUpperCase()}
-                      </h2>
-                      <p className="mt-0.5 text-xs text-zinc-500">
-                        Original → {activeCompareVariant.id.toUpperCase()} (1 s desktop)
-                      </p>
-                    </div>
-                    {activeScore.deltas.M1_rel !== undefined && (
-                      <span
-                        className={`rounded-md px-2 py-1 font-mono text-xs font-semibold ${
-                          activeScore.deltas.M1_rel >= 0
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {ctaRelLabel(agent, activeScore.variantId, 'rel CTA')}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-3 space-y-2">
-                    {activeScore.metrics.map((nextM) => {
-                      const baseM = baselinePerception.metrics.find((b) => b.id === nextM.id);
-                      const delta = activeScore.deltas[nextM.id] ?? 0;
-                      const lowerIsBetter =
-                        nextM.id === METRIC.leak_share ||
-                        nextM.id === METRIC.cta_rank ||
-                        nextM.id === METRIC.clutter;
-                      const goodDelta = delta !== 0 && (lowerIsBetter ? delta < 0 : delta > 0);
-                      const badDelta = delta !== 0 && (lowerIsBetter ? delta > 0 : delta < 0);
-
-                      return (
-                        <div
-                          key={nextM.id}
-                          className="rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-zinc-300">
-                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
-                                {nextM.id}
-                              </span>
-                              <span className="truncate">{nextM.label.split('(')[0].trim()}</span>
-                            </span>
-                            {nextM.pass !== undefined && (
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-xs font-medium ${
-                                  nextM.pass
-                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                    : 'bg-rose-500/15 text-rose-300'
-                                }`}
-                              >
-                                {nextM.pass ? 'Pass' : 'Fail'}
-                              </span>
-                            )}
+                  {(() => {
+                    const activeSt = ctaStatsOf(agent, activeScore.variantId);
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+                          <div>
+                            <h2 className="text-xs font-medium text-zinc-200">
+                              Predicted shift · {activeCompareVariant.id.toUpperCase()}
+                            </h2>
+                            <p className="mt-0.5 text-xs text-zinc-500">
+                              Original → {activeCompareVariant.id.toUpperCase()} (1 s desktop)
+                            </p>
                           </div>
-                          <div className="mt-1 flex items-baseline justify-between font-mono">
-                            <span className="text-xs text-zinc-400">
-                              {baseM ? formatMetricVal(baseM.value, baseM.unit) : '—'}
-                              <span className="mx-1.5 text-zinc-600">→</span>
-                              <strong className="text-zinc-100">
-                                {formatMetricVal(nextM.value, nextM.unit)}
-                              </strong>
-                            </span>
+                          {activeSt && (
                             <span
-                              className={`text-xs font-medium ${
-                                goodDelta
-                                  ? 'text-emerald-400'
-                                  : badDelta
-                                    ? 'text-rose-400'
-                                    : 'font-sans text-zinc-500'
+                              className={`shrink-0 rounded-md px-2 py-1 text-xs font-semibold ${
+                                activeSt.noChange
+                                  ? 'bg-[#1a1a1f] font-normal text-zinc-400'
+                                  : activeSt.ctaDeltaPp > 0
+                                    ? 'bg-emerald-500/15 font-mono text-emerald-300'
+                                    : 'bg-rose-500/15 font-mono text-rose-300'
                               }`}
                             >
-                              {delta === 0 ? 'no change' : `${delta > 0 ? '+' : ''}${delta}`}
+                              {activeSt.noChange ? 'no change' : formatDeltaPp(activeSt.ctaDeltaPp)}
                             </span>
-                          </div>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
+
+                        <div className="mt-3 space-y-2">
+                          {activeScore.metrics.map((nextM) => {
+                            const baseM = baselinePerception.metrics.find((b) => b.id === nextM.id);
+                            const isM1 = nextM.id === METRIC.cta_share;
+                            const isShareMetric =
+                              isM1 ||
+                              nextM.id === METRIC.headline_share ||
+                              nextM.id === METRIC.leak_share;
+                            const delta = isM1 && activeSt
+                              ? activeSt.ctaDeltaPp
+                              : (activeScore.deltas[nextM.id] ?? 0);
+                            const lowerIsBetter =
+                              nextM.id === METRIC.leak_share ||
+                              nextM.id === METRIC.cta_rank ||
+                              nextM.id === METRIC.clutter;
+                            const goodDelta = delta !== 0 && (lowerIsBetter ? delta < 0 : delta > 0);
+                            const badDelta = delta !== 0 && (lowerIsBetter ? delta > 0 : delta < 0);
+
+                            // M1 renders full VariantCtaStats (absolute first, fair share, relative % in parens; or "no change")
+                            if (isM1 && activeSt) {
+                              return (
+                                <div
+                                  key={nextM.id}
+                                  data-testid="m1-cta-delta-row"
+                                  className="rounded-lg bg-[#1a1a1f] px-3 py-2.5 text-xs"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1.5 text-zinc-300">
+                                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
+                                        {nextM.id}
+                                      </span>
+                                      <span className="truncate">{nextM.label.split('(')[0].trim()}</span>
+                                    </span>
+                                    <span
+                                      className={`shrink-0 text-xs font-medium ${
+                                        activeSt.noChange
+                                          ? 'text-zinc-500'
+                                          : activeSt.ctaDeltaPp > 0
+                                            ? 'font-mono text-emerald-400'
+                                            : 'font-mono text-rose-400'
+                                      }`}
+                                    >
+                                      {activeSt.noChange ? 'no change' : formatDeltaPp(activeSt.ctaDeltaPp)}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 font-mono text-xs leading-relaxed text-zinc-200">
+                                    {activeSt.noChange ? (
+                                      <span className="font-sans text-zinc-400">no change</span>
+                                    ) : (
+                                      <>
+                                        <span>
+                                          {formatSharePct(activeSt.ctaShareBefore)} →{' '}
+                                          <strong>{formatSharePct(activeSt.ctaShareAfter)}</strong> (
+                                          {formatDeltaPp(activeSt.ctaDeltaPp)})
+                                        </span>
+                                        <span className="mt-0.5 block text-zinc-400">
+                                          {formatFairShare(activeSt.fairShareBefore)} →{' '}
+                                          {formatFairShare(activeSt.fairShareAfter)} fair share (
+                                          {formatRelPct(activeSt)})
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            const deltaLabel = isShareMetric
+                              ? formatDeltaPp(delta)
+                              : delta === 0
+                                ? 'no change'
+                                : `${delta > 0 ? '+' : ''}${delta}`;
+
+                            return (
+                              <div
+                                key={nextM.id}
+                                className="rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 text-zinc-300">
+                                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
+                                      {nextM.id}
+                                    </span>
+                                    <span className="truncate">{nextM.label.split('(')[0].trim()}</span>
+                                  </span>
+                                  {nextM.pass !== undefined && (
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                                        nextM.pass
+                                          ? 'bg-emerald-500/15 text-emerald-300'
+                                          : 'bg-rose-500/15 text-rose-300'
+                                      }`}
+                                    >
+                                      {nextM.pass ? 'Pass' : 'Fail'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-1 flex items-baseline justify-between font-mono">
+                                  <span className="text-xs text-zinc-400">
+                                    {baseM ? formatMetricVal(baseM.value, baseM.unit, baseM.id) : '—'}
+                                    <span className="mx-1.5 text-zinc-600">→</span>
+                                    <strong className="text-zinc-100">
+                                      {formatMetricVal(nextM.value, nextM.unit, nextM.id)}
+                                    </strong>
+                                  </span>
+                                  <span
+                                    className={`text-xs font-medium ${
+                                      goodDelta
+                                        ? 'text-emerald-400'
+                                        : badDelta
+                                          ? 'text-rose-400'
+                                          : 'font-sans text-zinc-500'
+                                    }`}
+                                  >
+                                    {deltaLabel}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <p className="mt-4 border-t border-zinc-800/80 pt-3 text-xs text-zinc-500">
@@ -761,13 +846,24 @@ export function S6ReviewScreen({
                       </button>
                     </div>
                   ) : sc ? (
-                    <span
-                      className={`font-mono text-xs font-semibold ${
-                        (sc.deltas.M1_rel ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {ctaRelLabel(agent, sc.variantId)}
-                    </span>
+                    (() => {
+                      const st = ctaStatsOf(agent, sc.variantId);
+                      const dPp = st ? st.ctaDeltaPp : (sc.deltas.M1 ?? 0);
+                      const noCh = st ? st.noChange : dPp === 0;
+                      return (
+                        <span
+                          className={`text-xs font-semibold ${
+                            noCh
+                              ? 'font-normal text-zinc-400'
+                              : dPp > 0
+                                ? 'font-mono text-emerald-400'
+                                : 'font-mono text-rose-400'
+                          }`}
+                        >
+                          {st ? formatVariantPillDelta(st) : `CTA ${formatDeltaPp(dPp)}`}
+                        </span>
+                      );
+                    })()
                   ) : (
                     <span className="text-xs text-zinc-500">
                       {isOriginal ? 'Baseline' : 'Unscored'}
@@ -843,7 +939,9 @@ export function S6ReviewScreen({
 
         {reviewableVariants.length === 0 ? (
           <p className="text-xs text-zinc-400">
-            All variants were rejected by safety guardrails. Click below to lock your review and continue to Export.
+            {agent.outcome === 'healthy'
+              ? 'No changes were recommended for this page. Lock your review below to export the Decision Record.'
+              : 'All variants were rejected by safety guardrails. Click below to lock your review and continue to Export.'}
           </p>
         ) : (
           <div className="space-y-4">

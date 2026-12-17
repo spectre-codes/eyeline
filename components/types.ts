@@ -5,6 +5,7 @@ import type {
   DurationS,
   El,
   Perception,
+  ReplayInfo,
   RunSession,
   Viewport,
 } from '@/lib/contracts';
@@ -23,6 +24,7 @@ export type ActiveDemoState = {
   slug: DemoSlug;
   run: DemoRun;
   guided: boolean;
+  recordedSetMode: 'llm' | 'offline';
 };
 
 export type VariantPerceptionsMap = Record<string, Perception>;
@@ -44,6 +46,8 @@ export type HudSummary = {
   offlineReason?: string;
   costEur: number;
   attentionModel: string;
+  replay: ReplayInfo | null;
+  hasAgentActivity: boolean;
 };
 
 export type ExportArtifact = {

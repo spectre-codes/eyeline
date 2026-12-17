@@ -1,7 +1,8 @@
 'use client';
 import { useState } from 'react';
-import type { BetResult, CaptureOut, Click, DurationS, El, Perception, Viewport } from '@/lib/contracts';
-import { formatSharePct } from '@/lib/engine/ctaStats';
+import { METRIC, type BetResult, type CaptureOut, type Click, type DurationS, type El, type Perception, type Viewport } from '@/lib/contracts';
+import { fairShareOf, formatSharePct } from '@/lib/engine/ctaStats';
+import { formatFairShare } from '../format';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import type { PerceptionCache } from '../types';
 import {
@@ -76,6 +77,10 @@ export function S4RevealScreen({
   const elById = new Map(activeElements.map((e) => [e.id, e]));
   const sortedShares = [...(activePerception?.elShares ?? [])].sort((a, b) => b.share - a.share);
   const maxShare = Math.max(0.01, sortedShares[0]?.share ?? 0.01);
+  const ctaShareRow = activePerception?.elShares.find((s) => s.id === ctaElId);
+  const ctaFairShare = activePerception
+    ? fairShareOf(ctaShareRow, activeShot.width, activeShot.height)
+    : null;
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
@@ -345,42 +350,53 @@ export function S4RevealScreen({
             </div>
 
             <div className="space-y-1.5">
-              {(activePerception?.metrics ?? []).map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
-                      {m.id}
-                    </span>
-                    <span className="truncate text-zinc-300" title={m.label}>
-                      {m.label}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono">
-                    <span className="font-semibold text-zinc-100">
-                      {m.value}
-                      {m.unit
-                        ? m.unit === '%' || m.unit === ':1'
-                          ? m.unit
-                          : ` ${m.unit}`
-                        : ''}
-                    </span>
-                    {m.pass !== undefined && (
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-sans text-xs font-medium ${
-                          m.pass
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {m.pass ? 'Pass' : 'Fail'}
+              {(activePerception?.metrics ?? []).map((m) => {
+                const isM1 = m.id === METRIC.cta_share;
+                const isShareMetric =
+                  isM1 || m.id === METRIC.headline_share || m.id === METRIC.leak_share;
+                const valueDisplay = isM1 && ctaShareRow
+                  ? formatSharePct(ctaShareRow.share * 100)
+                  : isShareMetric
+                    ? formatSharePct(m.value)
+                    : `${m.value}${m.unit ? (m.unit === '%' || m.unit === ':1' ? m.unit : ` ${m.unit}`) : ''}`;
+
+                return (
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
+                        {m.id}
                       </span>
-                    )}
+                      <span className="truncate text-zinc-300" title={m.label}>
+                        {m.label}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 font-mono">
+                      <span className="font-semibold text-zinc-100">
+                        {valueDisplay}
+                        {isM1 && ctaFairShare !== null && (
+                          <span className="ml-1.5 font-normal text-zinc-400">
+                            · {formatFairShare(ctaFairShare)} fair
+                          </span>
+                        )}
+                      </span>
+                      {m.pass !== undefined && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-sans text-xs font-medium ${
+                            m.pass
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {m.pass ? 'Pass' : 'Fail'}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

@@ -1,7 +1,8 @@
 'use client';
 import { useRef, useState } from 'react';
-import type { BBox, CaptureOut, DemoSlug, El, RunSource, Viewport } from '@/lib/contracts';
+import type { BBox, CaptureOut, DemoSlug, El, ReplayInfo, RunSource, Viewport } from '@/lib/contracts';
 import { DEMOS } from '@/lib/client/demo';
+import { formatRecordedAt } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import type { CaptureErrorBanner } from '../types';
 import {
@@ -24,6 +25,7 @@ export type S2CaptureScreenProps = {
   captureError: CaptureErrorBanner | null;
   selectedCtaId: string;
   hideSubtitle?: boolean;
+  replay?: ReplayInfo | null;
   onSelectCta: (elId: string) => void;
   onDrawCustomCta?: (bbox: BBox, label?: string) => void;
   onSwitchToDemo: (slug: DemoSlug) => void;
@@ -47,6 +49,7 @@ export function S2CaptureScreen({
   captureError,
   selectedCtaId,
   hideSubtitle = false,
+  replay = null,
   onSelectCta,
   onDrawCustomCta,
   onSwitchToDemo,
@@ -569,6 +572,14 @@ export function S2CaptureScreen({
           <div className="rounded-xl border border-zinc-800 bg-[#131316] p-4">
             <h2 className="text-xs font-medium text-zinc-400">Capture log</h2>
             <ul className="mt-2.5 space-y-1.5 text-xs text-zinc-300">
+              {replay && (
+                <li className="flex items-start gap-2 text-zinc-200">
+                  <IconCheck size={13} className="mt-0.5 shrink-0 text-zinc-400" />
+                  <span>
+                    Recorded run from <span className="font-mono">{formatRecordedAt(replay.recordedAt)}</span>, replayed, no live calls
+                  </span>
+                </li>
+              )}
               {capture.notes.map((n, i) => (
                 <li key={`${n}-${i}`} className="flex items-start gap-2">
                   <IconCheck size={13} className="mt-0.5 shrink-0 text-emerald-400" />

@@ -17,6 +17,7 @@ import {
 } from '@/lib/contracts';
 import { api } from '@/lib/client/api';
 import { demoPerception, hydratePerception, loadDemoRun, replayDemoAgent } from '@/lib/client/demo';
+import { backfillDemoRun } from '@/lib/agent/replay';
 import { AGENT_BUDGET, hudFromSteps, runAgent } from '@/lib/agent/run';
 import { browserAgentDeps } from '@/lib/agent/clientDeps';
 import { detectBlocks, elementFromBox, paletteFromImage } from '@/lib/engine/imageElements';
@@ -163,13 +164,15 @@ export function EyelineApp() {
     };
   }, []);
 
-  // Derive live Frugality HUD strictly from AgentSteps (single source of truth)
+  // Derive live Frugality HUD strictly from AgentSteps + active replay provenance
   const hud: HudSummary = useMemo(() => {
     const h = hudFromSteps(agentSteps);
     const notesText = (session.agent?.notes ?? []).join(' ');
     const stepText = agentSteps.map((s) => s.summary).join(' ');
     const combined = `${notesText} ${stepText}`;
     const rateLimited = /rate.?limit|429/i.test(combined);
+    const activeReplay = session.agent?.replay ?? activeDemo?.run.agent.replay ?? null;
+    const hasAgentActivity = agentSteps.length > 0 || Boolean(session.agent);
     return {
       llmCalls: h.llmCalls,
       maxLlmCalls: AGENT_BUDGET.llmCalls,
@@ -179,8 +182,10 @@ export function EyelineApp() {
       offlineReason: rateLimited ? 'rate-limited' : undefined,
       costEur: h.costEur,
       attentionModel: activeDemo?.run.models.attention ?? ATTENTION_MODEL_LABEL,
+      replay: activeReplay,
+      hasAgentActivity,
     };
-  }, [agentSteps, session.agent?.notes, activeDemo]);
+  }, [agentSteps, session.agent, activeDemo]);
 
   const resetToStart = useCallback(() => {
     agentAbortRef.current?.abort();
@@ -208,7 +213,12 @@ export function EyelineApp() {
   const handleSelectDemo = useCallback(async (slug: DemoSlug) => {
     try {
       const run: DemoRun = await loadDemoRun(slug);
-      setActiveDemo({ slug, run, guided: slug === 'brewly' });
+      setActiveDemo({
+        slug,
+        run,
+        guided: slug === 'brewly',
+        recordedSetMode: run.agent.mode === 'llm' ? 'llm' : 'offline',
+      });
       setCoachDismissed(false);
       setUploadMeta(null);
       setPendingUploadCapture(null);
@@ -355,7 +365,12 @@ export function EyelineApp() {
     setCapturing(false);
     setCaptureError(null);
     const run = await loadDemoRun(slug);
-    setActiveDemo({ slug, run, guided: slug === 'brewly' });
+    setActiveDemo({
+      slug,
+      run,
+      guided: slug === 'brewly',
+      recordedSetMode: run.agent.mode === 'llm' ? 'llm' : 'offline',
+    });
     setCoachDismissed(false);
     setUploadMeta(null);
     const defaultCta = run.suggestedGoal.ctaElId || run.capture.ctaCandidates[0] || '';
@@ -609,6 +624,35 @@ export function EyelineApp() {
     setAgentRunning(false);
   }, [activeDemo, hydrateDemoVariantMaps]);
 
+  /** S5: Switch between recorded LLM and Offline demo runs (zero API calls) */
+  const handleSwitchRecordedSet = useCallback(
+    async (mode: 'llm' | 'offline') => {
+      if (!activeDemo || activeDemo.recordedSetMode === mode) return;
+      if (session.review?.scoresRevealedAt) return; // keep sealed reviews immutable
+      const path = activeDemo.run.recordedSets?.[mode];
+      if (!path) return;
+      agentAbortRef.current?.abort();
+      setAgentRunning(true);
+      try {
+        const res = await fetch(path);
+        if (!res.ok) return;
+        const switchedRun: DemoRun = backfillDemoRun(await res.json());
+        setActiveDemo({ ...activeDemo, run: switchedRun, recordedSetMode: mode });
+        await hydrateDemoVariantMaps(switchedRun);
+        setAgentSteps([...switchedRun.agent.steps]);
+        setSession((prev) => ({
+          ...prev,
+          state: 'agent_done',
+          agent: switchedRun.agent,
+          review: undefined,
+        }));
+      } finally {
+        setAgentRunning(false);
+      }
+    },
+    [activeDemo, session.review?.scoresRevealedAt, hydrateDemoVariantMaps],
+  );
+
   /** S5 -> S6 */
   const handleContinueToReview = useCallback(() => {
     setCurrentStep(5);
@@ -665,6 +709,12 @@ export function EyelineApp() {
         <GuidedCoachBanner
           step={currentStep}
           demoTitle={activeDemo.run.title}
+          agentSummary={{
+            outcome: session.agent?.outcome,
+            variantCount: session.agent?.variants.length ?? 0,
+            rejectedCount: session.agent?.variants.filter((v) => v.status === 'rejected').length ?? 0,
+            running: agentRunning,
+          }}
           onDismiss={() => setCoachDismissed(true)}
         />
       )}
@@ -696,6 +746,7 @@ export function EyelineApp() {
             captureError={captureError}
             selectedCtaId={selectedCtaId}
             hideSubtitle={coachVisible}
+            replay={activeDemo?.run.agent.replay ?? null}
             onSelectCta={setSelectedCtaId}
             onDrawCustomCta={session.source === 'upload' ? handleDrawCustomCta : undefined}
             onSwitchToDemo={handleSwitchToDemoDirect}
@@ -766,9 +817,15 @@ export function EyelineApp() {
             steps={agentSteps}
             agentResult={session.agent ?? null}
             previewAgent={activeDemo?.run.agent ?? null}
+            baselinePerception={baseline1s}
             baselineMetrics={baseline1s.metrics}
+            ctaElId={selectedCtaId || session.goal?.ctaElId || ''}
             elements={session.capture.elements.desktop}
             hideSubtitle={coachVisible}
+            recordedSets={activeDemo?.run.recordedSets}
+            recordedSetMode={activeDemo?.recordedSetMode}
+            reviewLocked={Boolean(session.review?.scoresRevealedAt)}
+            onSwitchRecordedSet={activeDemo ? handleSwitchRecordedSet : undefined}
             onSkipDemoReplay={activeDemo ? handleSkipDemoReplay : undefined}
             onContinueToReview={handleContinueToReview}
           />

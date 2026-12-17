@@ -1,5 +1,6 @@
 'use client';
 import { STEP_LABELS } from '@/lib/run/session';
+import { formatRecordedAt } from './format';
 import type { HudSummary, StepIndex } from './types';
 import { IconCheck, IconEye, IconLock, IconShield } from './Icons';
 
@@ -47,13 +48,41 @@ export function TopBar({
   onOpenDisclosure,
   onResetHome,
 }: TopBarProps) {
-  const modelLabel = hud.offline
-    ? hud.offlineReason?.toLowerCase().includes('rate')
-      ? 'offline rules (rate-limited)'
-      : 'offline rules'
-    : hud.model === '—'
-      ? 'no LLM call yet'
-      : hud.model;
+  // Honest HUD mode label:
+  // - Replay exists: "Recorded run · <recordedAt> · <mode>"
+  // - Live/unstarted: "no LLM call yet" (preserved from Claude Code)
+  // - Live offline: "Offline rules" (or rate-limited)
+  // - Live Groq LLM: "Groq <model> · <calls> calls · <tokens> tok"
+  const activeModeLabel = (() => {
+    if (!hud.hasAgentActivity) {
+      if (hud.replay) {
+        return hud.replay.mode === 'llm' && hud.replay.models.length > 0
+          ? `Groq ${hud.replay.models[0]}`
+          : 'Offline rules';
+      }
+      return 'no LLM call yet';
+    }
+    if (hud.offline || hud.llmCalls === 0) {
+      return hud.offlineReason?.toLowerCase().includes('rate')
+        ? 'Offline rules (rate-limited)'
+        : 'Offline rules';
+    }
+    return `Groq ${hud.model}`;
+  })();
+
+  const callsShown = hud.hasAgentActivity ? hud.llmCalls : hud.replay ? hud.replay.llmCalls : 0;
+  const tokensShown = hud.hasAgentActivity
+    ? hud.tokens
+    : hud.replay
+      ? hud.replay.promptTokens + hud.replay.completionTokens
+      : 0;
+  const showLlmCounts =
+    (hud.hasAgentActivity && !hud.offline && hud.llmCalls > 0) ||
+    (!hud.hasAgentActivity && Boolean(hud.replay && hud.replay.mode === 'llm' && hud.replay.llmCalls > 0));
+
+  const hudTooltip = hud.replay
+    ? `Recorded run · ${formatRecordedAt(hud.replay.recordedAt)} · ${activeModeLabel}${showLlmCounts ? ` · ${callsShown} call${callsShown === 1 ? '' : 's'} · ${tokensShown.toLocaleString()} tok` : ''} · Click for full AI Disclosure`
+    : `${activeModeLabel} · Click for full AI Disclosure`;
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-[#0c0c0e]/95 backdrop-blur-sm">
@@ -146,33 +175,71 @@ export function TopBar({
           </ol>
         </nav>
 
-        {/* Right: Frugality HUD (click → AI Disclosure modal) */}
+        {/* Right: Honest Frugality HUD (click → AI Disclosure modal) */}
         <div className="order-2 flex shrink-0 items-center xl:order-3">
           <button
             type="button"
             onClick={onOpenDisclosure}
             data-testid="frugality-hud"
-            title="Inspect AI Disclosure & runtime telemetry"
+            title={hudTooltip}
             className="flex items-center gap-x-1.5 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
           >
             <IconShield size={13} className="shrink-0 text-zinc-400" />
-            <span>
-              LLM <strong className="font-mono font-medium text-zinc-100">{hud.llmCalls}/{hud.maxLlmCalls}</strong>
-            </span>
-            <span className="text-zinc-700">·</span>
-            <span>
-              <strong className="font-mono font-medium text-zinc-100">{hud.tokens.toLocaleString()}</strong> tok
-            </span>
-            <span className="hidden text-zinc-700 sm:inline">·</span>
-            <span className="hidden max-w-[136px] truncate sm:inline" title={modelLabel}>
-              {modelLabel}
-            </span>
-            <span className="hidden text-zinc-700 xl:inline">·</span>
-            <span className="hidden xl:inline">MSI-Net/UEyes</span>
-            <span className="text-zinc-700">·</span>
-            <span className="font-mono font-medium text-zinc-200">
-              €{hud.costEur.toFixed(2)}
-            </span>
+            {hud.replay ? (
+              <>
+                <span className="text-zinc-200">Recorded run</span>
+                <span className="hidden text-zinc-700 sm:inline">·</span>
+                <span className="hidden font-mono text-zinc-400 sm:inline">
+                  {formatRecordedAt(hud.replay.recordedAt)}
+                </span>
+                <span className="text-zinc-700">·</span>
+                <span className="max-w-[165px] truncate text-zinc-200" title={activeModeLabel}>
+                  {activeModeLabel}
+                </span>
+                {showLlmCounts && (
+                  <>
+                    <span className="hidden text-zinc-700 2xl:inline">·</span>
+                    <span className="hidden font-mono text-zinc-300 2xl:inline">
+                      {callsShown} {callsShown === 1 ? 'call' : 'calls'}
+                    </span>
+                    <span className="hidden text-zinc-700 2xl:inline">·</span>
+                    <span className="hidden font-mono text-zinc-300 2xl:inline">
+                      {tokensShown.toLocaleString()} tok
+                    </span>
+                  </>
+                )}
+              </>
+            ) : !hud.hasAgentActivity ? (
+              <>
+                <span className="text-zinc-300">no LLM call yet</span>
+                <span className="hidden text-zinc-700 sm:inline">·</span>
+                <span className="hidden sm:inline">MSI-Net/UEyes</span>
+                <span className="text-zinc-700">·</span>
+                <span className="font-mono font-medium text-zinc-200">
+                  €{hud.costEur.toFixed(2)}
+                </span>
+              </>
+            ) : showLlmCounts ? (
+              <>
+                <span className="max-w-[180px] truncate text-zinc-200" title={activeModeLabel}>
+                  {activeModeLabel}
+                </span>
+                <span className="text-zinc-700">·</span>
+                <span className="font-mono text-zinc-200">
+                  {callsShown} {callsShown === 1 ? 'call' : 'calls'}
+                </span>
+                <span className="text-zinc-700">·</span>
+                <span className="font-mono text-zinc-200">
+                  {tokensShown.toLocaleString()} tok
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-zinc-200">{activeModeLabel}</span>
+                <span className="hidden text-zinc-700 sm:inline">·</span>
+                <span className="hidden font-mono text-zinc-400 sm:inline">0 tok</span>
+              </>
+            )}
           </button>
         </div>
       </div>

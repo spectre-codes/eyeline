@@ -1,8 +1,9 @@
 'use client';
 import { useEffect } from 'react';
-import type { AgentStep } from '@/lib/contracts';
+import type { AgentOutcome, AgentStep } from '@/lib/contracts';
 import { ATTENTION_MODEL_LABEL } from '@/lib/engine/modelFiles';
-import { LLM_DISCLOSURE, MODEL_CARD } from '@/lib/modelCard';
+import { CREDITS, LLM_DISCLOSURE, MODEL_CARD } from '@/lib/modelCard';
+import { formatRecordedAt } from './format';
 import type { HudSummary, StepIndex } from './types';
 import { IconCpu, IconInfo, IconShield, IconX } from './Icons';
 
@@ -81,33 +82,63 @@ export function AiDisclosureModal({
   steps: AgentStep[];
 }) {
   const llmSteps = steps.filter((s) => s.tool.startsWith('llm.'));
+  const hasVerifiedLlm = LLM_DISCLOSURE.models.length > 0;
+  const modeSummary = hud.replay
+    ? `Recorded (${hud.replay.mode === 'llm' ? `Groq ${hud.replay.models[0] ?? 'LLM'}` : 'Offline rules'})`
+    : !hud.hasAgentActivity
+      ? 'no LLM call yet'
+      : hud.offline || hud.llmCalls === 0
+        ? 'Offline rules'
+        : `Groq ${hud.model}`;
+
+  const callsDisplay = hud.hasAgentActivity
+    ? hud.llmCalls
+    : hud.replay
+      ? hud.replay.llmCalls
+      : 0;
+  const tokensDisplay = hud.hasAgentActivity
+    ? hud.tokens
+    : hud.replay
+      ? hud.replay.promptTokens + hud.replay.completionTokens
+      : 0;
 
   return (
     <ModalFrame
       open={open}
       onClose={onClose}
       title="AI Disclosure & Frugality Ledger"
-      subtitle="Transparent accounting of every model, fallback, and token in this session."
+      subtitle="Verified runtime models, fallbacks, and live session telemetry."
       icon={<IconShield size={16} />}
     >
-      {/* Live session counters (inner cards: bg shift, no second border, radius 8) */}
+      {/* Replay provenance strip if active */}
+      {hud.replay && (
+        <div className="mb-4 rounded-lg bg-[#1a1a1f] px-3.5 py-2.5 text-xs text-zinc-300">
+          Recorded run from <span className="font-mono text-zinc-100">{formatRecordedAt(hud.replay.recordedAt)}</span> ·{' '}
+          {hud.replay.mode === 'llm'
+            ? `Groq ${hud.replay.models.join(', ')} (${hud.replay.llmCalls} call${hud.replay.llmCalls === 1 ? '' : 's'}, ${(hud.replay.promptTokens + hud.replay.completionTokens).toLocaleString()} tok)`
+            : 'Offline rules (0 tokens)'}{' '}
+          · replayed with no live server calls.
+        </div>
+      )}
+
+      {/* Live session counters */}
       <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-lg bg-[#1a1a1f] p-3">
           <div className="text-xs text-zinc-400">LLM calls</div>
           <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
-            {hud.llmCalls} / {hud.maxLlmCalls}
+            {callsDisplay} / {hud.maxLlmCalls}
           </div>
         </div>
         <div className="rounded-lg bg-[#1a1a1f] p-3">
           <div className="text-xs text-zinc-400">Total tokens</div>
           <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
-            {hud.tokens.toLocaleString()}
+            {tokensDisplay.toLocaleString()}
           </div>
         </div>
         <div className="rounded-lg bg-[#1a1a1f] p-3">
           <div className="text-xs text-zinc-400">Runtime mode</div>
-          <div className="mt-1 truncate text-sm font-semibold text-zinc-100">
-            {hud.offline ? 'Offline rules' : hud.model === '—' ? 'Ready (0 calls)' : hud.model}
+          <div className="mt-1 truncate text-sm font-semibold text-zinc-100" title={modeSummary}>
+            {modeSummary}
           </div>
         </div>
         <div className="rounded-lg bg-[#1a1a1f] p-3">
@@ -118,56 +149,77 @@ export function AiDisclosureModal({
         </div>
       </div>
 
-      {/* Full disclosure table */}
+      {/* Full disclosure table — driven strictly from MODEL_CARD + LLM_DISCLOSURE */}
       <h3 className="mb-2 text-xs font-medium text-zinc-400">Runtime models &amp; tools</h3>
       <div className="overflow-x-auto rounded-lg bg-[#1a1a1f]">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-zinc-800/80 text-zinc-400">
               <th className="px-3.5 py-2.5 font-medium">Tool / Model</th>
-              <th className="px-3.5 py-2.5 font-medium">Provider / License</th>
-              <th className="px-3.5 py-2.5 font-medium">Role</th>
-              <th className="px-3.5 py-2.5 font-medium">Budget per run</th>
+              <th className="px-3.5 py-2.5 font-medium">Provider / Details</th>
+              <th className="px-3.5 py-2.5 font-medium">Role &amp; Budget</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/60 text-zinc-300">
             <tr>
               <td className="px-3.5 py-2.5 font-medium text-zinc-100">
-                Foveacast V3 (MSI-Net / UEyes, INT8)
+                {MODEL_CARD.name} (<span className="font-mono">{MODEL_CARD.precision}</span>)
               </td>
-              <td className="px-3.5 py-2.5">Open weights (MIT; UEyes CC BY 4.0) · local WASM</td>
-              <td className="px-3.5 py-2.5">Attention map &amp; scanpath in your browser</td>
+              <td className="px-3.5 py-2.5">{MODEL_CARD.runtime}</td>
               <td className="px-3.5 py-2.5 font-mono text-emerald-400">0 tokens · €0.00</td>
             </tr>
             <tr>
               <td className="px-3.5 py-2.5 font-mono text-zinc-100">
-                {LLM_DISCLOSURE.models.length ? LLM_DISCLOSURE.models.join(' → ') : 'LLM (Groq free tier)'}
+                {hasVerifiedLlm
+                  ? LLM_DISCLOSURE.models.join(' → ')
+                  : 'No LLM model verified yet'}
               </td>
               <td className="px-3.5 py-2.5">
-                {LLM_DISCLOSURE.models.length
-                  ? `${LLM_DISCLOSURE.provider}; verified ${LLM_DISCLOSURE.verifiedAt?.slice(0, 10)}`
-                  : 'No LLM model verified in this build: runs use the offline rules'}
+                {hasVerifiedLlm ? (
+                  <>
+                    {LLM_DISCLOSURE.provider}
+                    {LLM_DISCLOSURE.verifiedAt
+                      ? ` · verified ${formatRecordedAt(LLM_DISCLOSURE.verifiedAt)}`
+                      : ''}
+                  </>
+                ) : (
+                  'No LLM model verified yet'
+                )}
               </td>
-              <td className="px-3.5 py-2.5">Diagnose &amp; reflect (hypothesis selection); next model on rate limit or error</td>
-              <td className="px-3.5 py-2.5 font-mono">≤ 2 calls</td>
+              <td className="px-3.5 py-2.5">{LLM_DISCLOSURE.budget}</td>
             </tr>
             <tr>
-              <td className="px-3.5 py-2.5 font-medium text-zinc-100">Deterministic offline rules</td>
-              <td className="px-3.5 py-2.5">EYELINE local engine (MIT)</td>
-              <td className="px-3.5 py-2.5">Zero-token hypothesis fallback &amp; demos</td>
+              <td className="px-3.5 py-2.5 font-medium text-zinc-100">Offline fallback</td>
+              <td className="px-3.5 py-2.5">{LLM_DISCLOSURE.fallback}</td>
               <td className="px-3.5 py-2.5 font-mono text-emerald-400">0 tokens · €0.00</td>
-            </tr>
-            <tr>
-              <td className="px-3.5 py-2.5 font-medium text-zinc-100">Playwright + Chromium</td>
-              <td className="px-3.5 py-2.5">Open source · Vercel free plan</td>
-              <td className="px-3.5 py-2.5">Live page capture &amp; variant rendering</td>
-              <td className="px-3.5 py-2.5 font-mono">1 capture + ≤ 2 renders</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      {/* Live LLM call ledger if any */}
+      {/* Verified smoke test rows from LLM_DISCLOSURE.smoke */}
+      {LLM_DISCLOSURE.smoke.length > 0 && (
+        <div className="mt-5">
+          <h3 className="mb-2 text-xs font-medium text-zinc-400">
+            Verified LLM smoke tests
+            {LLM_DISCLOSURE.verifiedAt ? ` (${formatRecordedAt(LLM_DISCLOSURE.verifiedAt)})` : ''}
+          </h3>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {LLM_DISCLOSURE.smoke.map((m) => (
+              <div key={m.model} className="rounded-lg bg-[#1a1a1f] p-3 text-xs">
+                <div className="truncate font-mono font-medium text-zinc-100" title={m.model}>
+                  {m.model}
+                </div>
+                <div className="mt-1 font-mono text-zinc-400">
+                  {m.promptTokens} in / {m.completionTokens} out · {m.latencyMs} ms
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Session LLM call ledger if any */}
       {llmSteps.length > 0 && (
         <div className="mt-5">
           <h3 className="mb-2 text-xs font-medium text-zinc-400">Session LLM events</h3>
@@ -195,7 +247,7 @@ export function AiDisclosureModal({
           Uploaded screenshots never leave your browser. Public URL captures are processed ephemerally with strict SSRF and egress protections and are not stored beyond request scope. No API keys are exposed to the client.
         </p>
         <p className="mt-1.5 text-zinc-500">
-          Build-time AI declared: Claude Code (Anthropic) for engine, agent loop, API routes, and test suite; Antigravity (Google) for frontend interface. Active attention engine: {ATTENTION_MODEL_LABEL}.
+          Active attention engine: {ATTENTION_MODEL_LABEL}.
         </p>
       </div>
     </ModalFrame>
@@ -203,32 +255,37 @@ export function AiDisclosureModal({
 }
 
 export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const fileSizesMb = Object.entries(MODEL_CARD.files)
+    .filter(([, f]) => Boolean(f))
+    .map(([dur, f]) => `${dur} s: ${(f!.bytes / 1e6).toFixed(1)} MB`)
+    .join(' · ');
+
+  const minParityCc = Math.min(
+    ...MODEL_CARD.parity.vsTrainingPreprocessing.images.map((i) => i.cc),
+  );
+
   return (
     <ModalFrame
       open={open}
       onClose={onClose}
-      title="Attention Model Card — Foveacast V3 (MSI-Net / UEyes)"
-      subtitle="Trained on real human eye-tracking of user interfaces. Runs locally in your browser."
+      title={`Attention Model Card — ${MODEL_CARD.name}`}
+      subtitle={MODEL_CARD.runtime}
       icon={<IconCpu size={16} />}
     >
       <div className="space-y-4 text-xs leading-relaxed text-zinc-300">
-        <div className="rounded-lg bg-[#1a1a1f] p-3.5 text-zinc-300">
-          <strong className="font-semibold text-zinc-100">Honest scope:</strong> This model predicts{' '}
-          <em>bottom-up visual attention</em> in the first 1–3 seconds. Attention is not intent, comprehension, or conversion. Treat every variant improvement as a hypothesis to validate with the S7 A/B plan.
-        </div>
-
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="rounded-lg bg-[#1a1a1f] p-4">
-            <div className="text-xs font-medium text-zinc-200">Architecture &amp; training data</div>
+            <div className="text-xs font-medium text-zinc-200">Input contract &amp; runtime</div>
             <ul className="mt-2.5 space-y-1.5 text-zinc-300">
               <li>
-                <span className="text-zinc-500">Backbone:</span> MSI-Net (contextual encoder–decoder, Kroner et al., 2020, MIT)
+                <span className="text-zinc-500">Precision &amp; files:</span>{' '}
+                <span className="font-mono">{MODEL_CARD.precision}</span> ({fileSizesMb})
               </li>
               <li>
-                <span className="text-zinc-500">Fine-tuning dataset:</span> UEyes UI eye-tracking dataset (Jiang et al., CHI 2023, CC BY 4.0)
+                <span className="text-zinc-500">Input tensor:</span> {MODEL_CARD.input.tensor}
               </li>
               <li>
-                <span className="text-zinc-500">Quantization:</span> INT8 ONNX (<span className="font-mono">~31.7 MB</span> per duration), SHA-256 verified and cached locally
+                <span className="text-zinc-500">Preprocessing:</span> {MODEL_CARD.input.resize}
               </li>
               <li>
                 <span className="text-zinc-500">Determinism:</span> {MODEL_CARD.determinism}
@@ -238,7 +295,8 @@ export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () =
 
           <div className="rounded-lg bg-[#1a1a1f] p-4">
             <div className="text-xs font-medium text-zinc-200">
-              Upstream accuracy (UEyes held-out test split, n = {MODEL_CARD.evaluation.images})
+              Upstream accuracy ({MODEL_CARD.evaluation.dataset}, n ={' '}
+              <span className="font-mono">{MODEL_CARD.evaluation.images}</span>)
             </div>
             <div className="mt-2.5 overflow-hidden rounded-lg bg-[#131316]">
               <table className="w-full text-left text-xs">
@@ -262,7 +320,10 @@ export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () =
                       <td className="px-3 py-2 font-sans">{d.durationS} s · FP32</td>
                       <td className="px-3 py-2">{d.fp32.cc.toFixed(4)}</td>
                       <td className="px-3 py-2">
-                        {d.fp32.kld.toFixed(4)} <span className="text-rose-400">(INT8 +{d.int8VsFp32Pct.kld.toFixed(2)}%)</span>
+                        {d.fp32.kld.toFixed(4)}{' '}
+                        <span className="text-rose-400">
+                          (INT8 +{d.int8VsFp32Pct.kld.toFixed(2)}%)
+                        </span>
                       </td>
                       <td className="px-3 py-2">{d.fp32.nss.toFixed(4)}</td>
                     </tr>,
@@ -277,9 +338,9 @@ export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () =
               </table>
             </div>
             <p className="mt-2 text-xs text-zinc-500">
-              {MODEL_CARD.evaluation.note} Measured by the {MODEL_CARD.evaluation.measuredBy}. Our preprocessing matches the
-              training loader: map CC ≥ {Math.min(...MODEL_CARD.parity.vsTrainingPreprocessing.images.map((i) => i.cc)).toFixed(4)} vs a
-              Python onnxruntime reference on 5 pages.
+              {MODEL_CARD.evaluation.note} Measured by {MODEL_CARD.evaluation.measuredBy}. Parity vs Python reference: map CC ≥{' '}
+              <span className="font-mono">{minParityCc.toFixed(4)}</span> across{' '}
+              <span className="font-mono">{MODEL_CARD.parity.vsTrainingPreprocessing.images.length}</span> pages ({MODEL_CARD.parity.date}).
             </p>
           </div>
         </div>
@@ -303,28 +364,35 @@ export function CreditsModal({ open, onClose }: { open: boolean; onClose: () => 
       open={open}
       onClose={onClose}
       title="Credits & Attribution"
-      subtitle="What comes from open-source research and what we built for EYELINE."
+      subtitle="Open-source research citations (required by license) and what we built for EYELINE."
       icon={<IconInfo size={16} />}
     >
       <div className="grid gap-4 sm:grid-cols-2">
+        {/* Column 1: Driven strictly from CREDITS in lib/modelCard.ts */}
         <div className="rounded-lg bg-[#1a1a1f] p-4">
           <h3 className="text-xs font-semibold text-zinc-200">From open source</h3>
-          <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-zinc-300">
-            <li>
-              <strong className="font-medium text-zinc-100">Foveacast</strong>
-              <span className="block text-zinc-400">MIT license · Ken Hawkins</span>
-            </li>
-            <li>
-              <strong className="font-medium text-zinc-100">MSI-Net</strong>
-              <span className="block text-zinc-400">Kroner et al. 2020 · MIT license</span>
-            </li>
-            <li>
-              <strong className="font-medium text-zinc-100">UEyes dataset</strong>
-              <span className="block text-zinc-400">Jiang et al., CHI &apos;23 · CC BY 4.0</span>
-            </li>
+          <ul className="mt-3 space-y-3 text-xs leading-relaxed text-zinc-300">
+            {CREDITS.map((c) => (
+              <li key={c.what}>
+                <a
+                  href={c.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-zinc-100 underline decoration-zinc-600 underline-offset-4 hover:text-white"
+                >
+                  {c.what}
+                </a>
+                <span className="mt-0.5 block text-zinc-400">{c.cite}</span>
+                <span className="mt-0.5 block text-zinc-500">
+                  {c.license}
+                  {c.doi ? ` · DOI ${c.doi}` : ''}
+                </span>
+              </li>
+            ))}
           </ul>
         </div>
 
+        {/* Column 2: Built by us */}
         <div className="rounded-lg bg-[#1a1a1f] p-4">
           <h3 className="text-xs font-semibold text-zinc-200">Built by us</h3>
           <ul className="mt-3 space-y-2 text-xs leading-relaxed text-zinc-300">
@@ -338,7 +406,7 @@ export function CreditsModal({ open, onClose }: { open: boolean; onClose: () => 
             </li>
             <li className="flex items-start gap-2">
               <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-500" />
-              <span>Guardrails (WCAG, brand ΔE, dark-pattern, grounding)</span>
+              <span>Guardrails (WCAG, brand ΔE, dark-pattern, grounding, layout)</span>
             </li>
             <li className="flex items-start gap-2">
               <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-500" />
@@ -359,48 +427,79 @@ export function CreditsModal({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
-/** Concise ≤110-char single-line coach prompts for 1280px displays */
-const COACH_COPY: Record<StepIndex, { title: string; detail: string }> = {
-  0: {
-    title: 'Step 1 of 7: Confirm goal.',
-    detail: 'Review Brewly’s pre-filled visitor action and click Continue.',
-  },
-  1: {
-    title: 'Step 2 of 7: Confirm CTA.',
-    detail: 'The primary button is highlighted. Click Confirm CTA to continue.',
-  },
-  2: {
-    title: 'Step 3 of 7: Lock your bet.',
-    detail: 'Click 3 first-look spots in order, then click Lock my bet.',
-  },
-  3: {
-    title: 'Step 4 of 7: Inspect reveal.',
-    detail: 'Compare your bet to predicted attention, then run the agent.',
-  },
-  4: {
-    title: 'Step 5 of 7: Guarded variants.',
-    detail: 'V3 is blocked by palette guardrails; scores stay hidden until review.',
-  },
-  5: {
-    title: 'Step 6 of 7: Blind review.',
-    detail: 'Rank by brand fit, keep or kill with reasons, then reveal scores.',
-  },
-  6: {
-    title: 'Step 7 of 7: Validate & export.',
-    detail: 'Copy the CSS patch, check A/B days, and download the hashed record.',
-  },
-};
+/** Concise ≤110-char single-line coach prompts; Step 4 (S5) derives outcome strictly from run data */
+function coachCopyFor(
+  step: StepIndex,
+  agentSummary?: { outcome?: AgentOutcome; variantCount: number; rejectedCount: number; running: boolean },
+): { title: string; detail: string } {
+  switch (step) {
+    case 0:
+      return {
+        title: 'Step 1 of 7: Confirm goal.',
+        detail: 'Review the pre-filled visitor action and click Continue.',
+      };
+    case 1:
+      return {
+        title: 'Step 2 of 7: Confirm CTA.',
+        detail: 'The primary button is highlighted. Click Confirm CTA to continue.',
+      };
+    case 2:
+      return {
+        title: 'Step 3 of 7: Lock your bet.',
+        detail: 'Click 3 first-look spots in order, then click Lock my bet.',
+      };
+    case 3:
+      return {
+        title: 'Step 4 of 7: Inspect reveal.',
+        detail: 'Compare your bet to predicted attention, then run the agent.',
+      };
+    case 4: {
+      if (!agentSummary || agentSummary.running) {
+        return {
+          title: 'Step 5 of 7: Guarded variants.',
+          detail: 'Checking each variant against guardrails; scores stay hidden.',
+        };
+      }
+      if (agentSummary.outcome === 'healthy') {
+        return {
+          title: 'Step 5 of 7: Healthy baseline.',
+          detail: 'No changes recommended — review and export your record.',
+        };
+      }
+      const guardSummary =
+        agentSummary.rejectedCount > 0
+          ? `${agentSummary.rejectedCount} rejected by guardrails`
+          : 'All variants passed guardrails';
+      return {
+        title: 'Step 5 of 7: Guarded variants.',
+        detail: `${guardSummary}; scores stay hidden until review.`,
+      };
+    }
+    case 5:
+      return {
+        title: 'Step 6 of 7: Blind review.',
+        detail: 'Rank by brand fit, keep or kill with reasons, then reveal scores.',
+      };
+    case 6:
+      return {
+        title: 'Step 7 of 7: Validate & export.',
+        detail: 'Copy the CSS patch, check A/B days, and download the hashed record.',
+      };
+  }
+}
 
 export function GuidedCoachBanner({
   step,
   demoTitle,
+  agentSummary,
   onDismiss,
 }: {
   step: StepIndex;
   demoTitle: string;
+  agentSummary?: { outcome?: AgentOutcome; variantCount: number; rejectedCount: number; running: boolean };
   onDismiss: () => void;
 }) {
-  const c = COACH_COPY[step];
+  const c = coachCopyFor(step, agentSummary);
   return (
     <div className="border-b border-zinc-800/80 bg-[#131316]">
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-2 text-[13px] lg:px-6">

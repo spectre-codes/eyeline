@@ -4,6 +4,7 @@ import type { DecisionRecord, Perception, RunSession } from '@/lib/contracts';
 import { sampleSize } from '@/lib/engine/stats';
 import { agentVsHuman, buildExport } from '@/lib/run/session';
 import { checkIntegrity } from '@/lib/engine/record';
+import { formatCtaComparison } from '../format';
 import { formatTimeWithSeconds } from '../TopBar';
 import type { ExportArtifact } from '../types';
 import {
@@ -116,7 +117,21 @@ export function S7ExportScreen({
   }, [session, baseline, shotW, attentionModel, abPlan, pageTitle]);
 
   const summary = useMemo(() => agentVsHuman(session), [session]);
-  const keptCount = session.review?.decisions.filter((d) => d.keep).length ?? 0;
+  const keptDecisions = useMemo(
+    () => (session.review?.decisions ?? []).filter((d) => d.keep),
+    [session.review?.decisions],
+  );
+  const keptCount = keptDecisions.length;
+  const keptVariantIds = useMemo(
+    () => [...new Set(keptDecisions.map((d) => d.variantId))],
+    [keptDecisions],
+  );
+  const combinedFromMultipleVariants = keptVariantIds.length > 1;
+  const keptCtaStats = useMemo(
+    () =>
+      (session.agent?.ctaStats ?? []).filter((st) => keptVariantIds.includes(st.variantId)),
+    [session.agent?.ctaStats, keptVariantIds],
+  );
 
   async function handleCopyCss() {
     if (!artifact) return;
@@ -424,6 +439,31 @@ export function S7ExportScreen({
                 </button>
               </div>
             </div>
+
+            {combinedFromMultipleVariants && (
+              <div
+                data-testid="combined-patch-warning"
+                className="mb-3 flex items-center gap-2 rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs text-zinc-300"
+              >
+                <IconAlert size={14} className="shrink-0 text-zinc-400" />
+                <span>Combined patch was not scored as a whole.</span>
+              </div>
+            )}
+
+            {keptCtaStats.length > 0 && (
+              <div className="mb-3 space-y-1.5 rounded-lg bg-[#1a1a1f] px-3.5 py-2.5 text-xs">
+                {keptCtaStats.map((st) => (
+                  <div key={st.variantId} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-medium text-zinc-200">
+                      Variant {st.variantId.toUpperCase()} predicted CTA shift
+                    </span>
+                    <span className="font-mono text-zinc-300">
+                      {st.noChange ? 'no change' : formatCtaComparison(st)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <pre
               data-testid="css-patch-code"
