@@ -1,0 +1,1046 @@
+'use client';
+import { useMemo, useState } from 'react';
+import type {
+  AgentResult,
+  El,
+  OpId,
+  Perception,
+  ReviewDecision,
+  ReviewState,
+  Shot,
+  Variant,
+} from '@/lib/contracts';
+import { METRIC, OP_LABELS } from '@/lib/contracts';
+import { topScoredVariant } from '@/lib/agent/run';
+import { reasonQuality } from '@/lib/run/session';
+import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
+import { formatTimeShort } from '../TopBar';
+import type { VariantPerceptionsMap } from '../types';
+import {
+  IconAlert,
+  IconArrowDown,
+  IconArrowRight,
+  IconArrowUp,
+  IconCheck,
+  IconGrip,
+  IconLock,
+  IconSliders,
+  IconUnlock,
+  IconX,
+} from '../Icons';
+
+export type S6ReviewScreenProps = {
+  originalShot: Shot;
+  baselinePerception: Perception;
+  elements: El[];
+  ctaElId: string;
+  agent: AgentResult;
+  variantPerceptions: VariantPerceptionsMap;
+  savedReview?: ReviewState;
+  hideSubtitle?: boolean;
+  onRevealScores: (review: ReviewState) => void;
+  onUpdateDisagreement: (disagreement?: ReviewState['disagreement']) => void;
+  onContinueToExport: () => void;
+};
+
+type DraftDecision = {
+  choice: 'keep' | 'kill' | null;
+  reason: string;
+};
+
+const opKey = (variantId: string, opId: OpId, idx: number) => `${variantId}::${opId}::${idx}`;
+
+function formatMetricVal(value: number, unit?: string): string {
+  if (!unit) return String(value);
+  return unit === '%' || unit === ':1' ? `${value}${unit}` : `${value} ${unit}`;
+}
+
+/** Customer.io-style interactive Before/After split slider with optional Inferno heatmap toggle */
+function BeforeAfterSlider({
+  originalShot,
+  variantShot,
+  variantId,
+  baselinePerception,
+  variantPerception,
+}: {
+  originalShot: Shot;
+  variantShot: Shot;
+  variantId: string;
+  baselinePerception: Perception;
+  variantPerception?: Perception;
+}) {
+  const [splitPct, setSplitPct] = useState(50);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [opacity, setOpacity] = useState(0.68);
+
+  return (
+    <div className="rounded-xl border border-zinc-800 bg-[#131316] p-3">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-300">Left: Original</span>
+          <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-200">
+            Right: {variantId.toUpperCase()}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {variantPerception && (
+            <>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={showHeatmap}
+                  onChange={(e) => setShowHeatmap(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-amber-500"
+                />
+                <span>Overlay heatmaps</span>
+              </label>
+              {showHeatmap && (
+                <label className="flex items-center gap-1.5 text-zinc-400">
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1}
+                    step={0.05}
+                    value={opacity}
+                    onChange={(e) => setOpacity(parseFloat(e.target.value))}
+                    className="eyeline-range w-20"
+                    aria-label="Comparison heatmap opacity"
+                  />
+                  <span className="font-mono text-xs">{Math.round(opacity * 100)}%</span>
+                </label>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Layered split container */}
+      <div
+        className="relative w-full overflow-hidden rounded-lg bg-zinc-950 select-none"
+        style={{ aspectRatio: `${originalShot.width} / ${originalShot.height}` }}
+      >
+        <div className="absolute inset-0">
+          <HeatmapCanvas
+            shot={variantShot}
+            perception={showHeatmap ? variantPerception : null}
+            showHeatmap={showHeatmap}
+            heatmapOpacity={opacity}
+            showScanpath={showHeatmap}
+            className="h-full w-full rounded-none border-0"
+            imgAlt={`Variant ${variantId} after changes`}
+          />
+        </div>
+
+        <div
+          className="absolute inset-0"
+          style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+        >
+          <HeatmapCanvas
+            shot={originalShot}
+            perception={showHeatmap ? baselinePerception : null}
+            showHeatmap={showHeatmap}
+            heatmapOpacity={opacity}
+            showScanpath={showHeatmap}
+            className="h-full w-full rounded-none border-0"
+            imgAlt="Original landing page before changes"
+          />
+        </div>
+
+        {/* Vertical divider handle */}
+        <div
+          className="pointer-events-none absolute top-0 bottom-0 z-10 w-0.5 bg-zinc-100 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+          style={{ left: `${splitPct}%` }}
+        >
+          <div className="absolute top-1/2 left-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-zinc-950 bg-zinc-100 text-zinc-950 shadow-lg">
+            <IconSliders size={14} />
+          </div>
+        </div>
+
+        <input
+          type="range"
+          min={2}
+          max={98}
+          value={splitPct}
+          onChange={(e) => setSplitPct(Number(e.target.value))}
+          aria-label="Before and after comparison split slider"
+          className="absolute inset-0 z-20 h-full w-full cursor-ew-resize opacity-0"
+        />
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between px-1 text-xs text-zinc-500">
+        <span>Drag handle or use arrow keys to compare Original vs {variantId.toUpperCase()}</span>
+        {showHeatmap && <InfernoLegend />}
+      </div>
+    </div>
+  );
+}
+
+export function S6ReviewScreen({
+  originalShot,
+  baselinePerception,
+  elements,
+  ctaElId,
+  agent,
+  variantPerceptions,
+  savedReview,
+  hideSubtitle = false,
+  onRevealScores,
+  onUpdateDisagreement,
+  onContinueToExport,
+}: S6ReviewScreenProps) {
+  const reviewableVariants = useMemo(
+    () => agent.variants.filter((v) => v.status !== 'rejected'),
+    [agent.variants],
+  );
+  const elById = useMemo(() => new Map(elements.map((e) => [e.id, e])), [elements]);
+  const hypById = useMemo(() => new Map(agent.hypotheses.map((h) => [h.id, h])), [agent.hypotheses]);
+
+  const isRevealed = Boolean(savedReview?.scoresRevealedAt);
+
+  const defaultRanking = useMemo(
+    () => [...reviewableVariants.map((v) => v.id), 'original'],
+    [reviewableVariants],
+  );
+
+  const [ranking, setRanking] = useState<string[]>(
+    savedReview?.ranking?.length ? savedReview.ranking : defaultRanking,
+  );
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [zoomImg, setZoomImg] = useState<{ label: string; src: string } | null>(null);
+  const [showLockedDetails, setShowLockedDetails] = useState(false);
+
+  const [drafts, setDrafts] = useState<Record<string, DraftDecision>>(() => {
+    const init: Record<string, DraftDecision> = {};
+    for (const v of reviewableVariants) {
+      v.ops.forEach((op, idx) => {
+        const saved = savedReview?.decisions.find(
+          (d) => d.variantId === v.id && d.opId === op.opId,
+        );
+        init[opKey(v.id, op.opId, idx)] = saved
+          ? { choice: saved.keep ? 'keep' : 'kill', reason: saved.reason }
+          : { choice: null, reason: '' };
+      });
+    }
+    return init;
+  });
+
+  const topScoreId = useMemo(
+    () => topScoredVariant(agent.scores, agent.variants),
+    [agent.scores, agent.variants],
+  );
+  const scoredVariantIds = useMemo(
+    () => agent.scores.map((s) => s.variantId),
+    [agent.scores],
+  );
+  const initialCompareId = useMemo(() => {
+    const firstRankedScored = ranking.find((id) => scoredVariantIds.includes(id));
+    return firstRankedScored ?? topScoreId ?? scoredVariantIds[0] ?? '';
+  }, [ranking, scoredVariantIds, topScoreId]);
+
+  const [compareId, setCompareId] = useState<string>(initialCompareId);
+
+  const userPick = (savedReview?.ranking ?? ranking)[0] ?? 'original';
+  const hasDisagreement = Boolean(isRevealed && topScoreId && userPick !== topScoreId);
+  const [disagreeMode, setDisagreeMode] = useState<'keep_mine' | 'use_model'>('keep_mine');
+  const [disagreeReason, setDisagreeReason] = useState(savedReview?.disagreement?.reason ?? '');
+
+  function moveRank(id: string, delta: -1 | 1) {
+    if (isRevealed) return;
+    setRanking((prev) => {
+      const idx = prev.indexOf(id);
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  }
+
+  function handleDrop(targetId: string) {
+    if (isRevealed || !dragId || dragId === targetId) return;
+    setRanking((prev) => {
+      const from = prev.indexOf(dragId);
+      const to = prev.indexOf(targetId);
+      if (from < 0 || to < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(from, 1);
+      copy.splice(to, 0, moved);
+      return copy;
+    });
+    setDragId(null);
+  }
+
+  function setOpChoice(key: string, choice: 'keep' | 'kill') {
+    if (isRevealed) return;
+    setDrafts((prev) => ({
+      ...prev,
+      [key]: { choice, reason: prev[key]?.reason ?? '' },
+    }));
+  }
+
+  function setOpReason(key: string, reason: string) {
+    if (isRevealed) return;
+    setDrafts((prev) => ({
+      ...prev,
+      [key]: { choice: prev[key]?.choice ?? null, reason },
+    }));
+  }
+
+  const allOpEntries = reviewableVariants.flatMap((v) =>
+    v.ops.map((op, idx) => ({ variant: v, op, idx, key: opKey(v.id, op.opId, idx) })),
+  );
+
+  let undecidedCount = 0;
+  let invalidKeepCount = 0;
+  for (const entry of allOpEntries) {
+    const d = drafts[entry.key];
+    if (!d || !d.choice) {
+      undecidedCount++;
+    } else if (d.choice === 'keep' && !reasonQuality(d.reason).ok) {
+      invalidKeepCount++;
+    }
+  }
+  const canReveal = undecidedCount === 0 && invalidKeepCount === 0;
+
+  function handleRevealClick() {
+    if (!canReveal) return;
+    const decisions: ReviewDecision[] = allOpEntries.map(({ variant, op, key }) => {
+      const d = drafts[key];
+      const keep = d.choice === 'keep';
+      const trimmed = d.reason.trim();
+      return {
+        variantId: variant.id,
+        opId: op.opId,
+        keep,
+        reason: trimmed || (keep ? '' : 'Not aligned with brand or goal'),
+      };
+    });
+    const nextReview: ReviewState = {
+      ranking,
+      decisions,
+      scoresRevealedAt: new Date().toISOString(),
+    };
+    onRevealScores(nextReview);
+    const preferredCompare = ranking.find((id) => scoredVariantIds.includes(id)) ?? topScoreId ?? scoredVariantIds[0] ?? '';
+    if (preferredCompare) setCompareId(preferredCompare);
+  }
+
+  const disagreeQuality = reasonQuality(disagreeReason);
+  const canProceedToExport =
+    !hasDisagreement ||
+    disagreeMode === 'use_model' ||
+    disagreeQuality.ok;
+
+  function handleExportClick() {
+    if (hasDisagreement && topScoreId) {
+      if (disagreeMode === 'keep_mine') {
+        if (!disagreeQuality.ok) return;
+        onUpdateDisagreement({
+          pick: userPick,
+          topScore: topScoreId,
+          reason: disagreeReason.trim(),
+        });
+      } else {
+        onUpdateDisagreement(undefined);
+      }
+    }
+    onContinueToExport();
+  }
+
+  const activeCompareVariant: Variant | undefined = agent.variants.find((v) => v.id === compareId);
+  const activeScore = agent.scores.find((s) => s.variantId === compareId);
+  const lockedRankingLabel = (savedReview?.ranking ?? ranking)
+    .map((id) => (id === 'original' ? 'Original' : id.toUpperCase()))
+    .join(', ');
+  const keptDecisionCount = (savedReview?.decisions ?? []).filter((d) => d.keep).length;
+  const killedDecisionCount = (savedReview?.decisions ?? []).filter((d) => !d.keep).length;
+
+  return (
+    <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
+      {/* Header (max one small neutral pill) */}
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="mb-1.5 flex items-center gap-2">
+            {isRevealed && savedReview?.scoresRevealedAt ? (
+              <span
+                data-testid="review-locked-chip"
+                className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-300"
+              >
+                <IconLock size={11} className="text-zinc-400" />
+                Review sealed at <span className="font-mono">{formatTimeShort(savedReview.scoresRevealedAt)}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center rounded-full bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
+                Human Gate 2 · Double-blind review
+              </span>
+            )}
+          </div>
+          <h1 className="text-xl font-semibold text-zinc-100">
+            {isRevealed
+              ? 'Scores revealed — compare before & after'
+              : 'Rank by brand fit and keep or kill each change — before seeing scores'}
+          </h1>
+          {!hideSubtitle && (
+            <p className="mt-0.5 text-xs text-zinc-400">
+              {isRevealed
+                ? 'Your blind ranking and reasons are locked into the Decision Record. Review the model deltas and resolve any disagreement below.'
+                : 'Scores stay hidden until you rank the designs and record a real reason for every change you keep.'}
+            </p>
+          )}
+        </div>
+
+        {isRevealed && (
+          <button
+            type="button"
+            data-testid="continue-to-export-btn"
+            disabled={!canProceedToExport}
+            onClick={handleExportClick}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <span>Continue to Validate &amp; Export</span>
+            <IconArrowRight size={15} />
+          </button>
+        )}
+      </div>
+
+      {/* ═══════════════ POST-REVEAL SECTION ═══════════════ */}
+      {isRevealed && (
+        <section className="mb-8 space-y-5" aria-label="Revealed scores and before-after comparison">
+          {/* Calm Disagreement Prompt */}
+          {hasDisagreement && topScoreId && (
+            <div
+              data-testid="disagreement-prompt"
+              className="rounded-xl border border-zinc-700 bg-[#141418] p-5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <IconAlert size={18} className="mt-0.5 shrink-0 text-zinc-300" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Your pick differs from the model&apos;s. Keep yours?
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-300">
+                      You ranked <strong className="text-zinc-100">{userPick.toUpperCase()}</strong> #1 for brand and message fit, while the attention model scored{' '}
+                      <strong className="text-zinc-100">{topScoreId.toUpperCase()}</strong> highest. Both choices are valid — your decision and reasoning are logged in the Decision Record.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDisagreeMode('keep_mine')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      disagreeMode === 'keep_mine'
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-200'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
+                    }`}
+                  >
+                    Keep my pick ({userPick.toUpperCase()})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDisagreeMode('use_model');
+                      setCompareId(topScoreId);
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      disagreeMode === 'use_model'
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-200'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
+                    }`}
+                  >
+                    Side with model ({topScoreId.toUpperCase()})
+                  </button>
+                </div>
+              </div>
+
+              {disagreeMode === 'keep_mine' && (
+                <div className="mt-3.5 max-w-2xl">
+                  <label htmlFor="disagreement-reason" className="block text-xs font-medium text-zinc-200">
+                    Why are you keeping {userPick.toUpperCase()} over {topScoreId.toUpperCase()}? (logged in Decision Record)
+                  </label>
+                  <input
+                    id="disagreement-reason"
+                    type="text"
+                    value={disagreeReason}
+                    onChange={(e) => setDisagreeReason(e.target.value)}
+                    placeholder="e.g., Keeping our brand tone matters more than extra visual weight on the button"
+                    className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+                  />
+                  {!disagreeQuality.ok && (
+                    <p className="mt-1 text-xs text-rose-400">
+                      {disagreeQuality.hint ?? 'Say why in your own words'} (4+ words)
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Before/After Slider + Right Stats Panel */}
+          {agent.scores.length > 0 && activeCompareVariant?.shot && activeScore ? (
+            <div className="grid gap-6 lg:grid-cols-12">
+              <div className="space-y-3 lg:col-span-8">
+                {/* Variant switcher tabs */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-zinc-400">Inspecting variant:</span>
+                  {agent.scores.map((sc) => {
+                    const rel = sc.deltas.M1_rel ?? 0;
+                    const isTop = sc.variantId === topScoreId;
+                    const isUserFirst = sc.variantId === userPick;
+                    return (
+                      <button
+                        key={sc.variantId}
+                        type="button"
+                        onClick={() => setCompareId(sc.variantId)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                          compareId === sc.variantId
+                            ? 'border-amber-500 bg-amber-500/15 text-zinc-100'
+                            : 'border-zinc-800 bg-[#131316] text-zinc-300 hover:border-zinc-600'
+                        }`}
+                      >
+                        <span className="font-semibold">{sc.variantId.toUpperCase()}</span>
+                        <span className={`font-mono ${rel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {rel >= 0 ? '+' : ''}
+                          {Math.round(rel * 100)}% CTA
+                        </span>
+                        {isTop && (
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200">
+                            Top score
+                          </span>
+                        )}
+                        {isUserFirst && (
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-300">
+                            Your #1
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <BeforeAfterSlider
+                  originalShot={originalShot}
+                  variantShot={activeCompareVariant.shot}
+                  variantId={activeCompareVariant.id}
+                  baselinePerception={baselinePerception}
+                  variantPerception={variantPerceptions[activeCompareVariant.id]}
+                />
+              </div>
+
+              {/* Right Stats Panel (inner rows: bg shift, no second border) */}
+              <aside className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-5 lg:col-span-4">
+                <div>
+                  <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
+                    <div>
+                      <h2 className="text-xs font-medium text-zinc-200">
+                        Predicted shift · {activeCompareVariant.id.toUpperCase()}
+                      </h2>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Original → {activeCompareVariant.id.toUpperCase()} (1 s desktop)
+                      </p>
+                    </div>
+                    {activeScore.deltas.M1_rel !== undefined && (
+                      <span
+                        className={`rounded-md px-2 py-1 font-mono text-xs font-semibold ${
+                          activeScore.deltas.M1_rel >= 0
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {activeScore.deltas.M1_rel >= 0 ? '+' : ''}
+                        {Math.round(activeScore.deltas.M1_rel * 100)}% rel CTA
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-3 space-y-2">
+                    {activeScore.metrics.map((nextM) => {
+                      const baseM = baselinePerception.metrics.find((b) => b.id === nextM.id);
+                      const delta = activeScore.deltas[nextM.id] ?? 0;
+                      const lowerIsBetter =
+                        nextM.id === METRIC.leak_share ||
+                        nextM.id === METRIC.cta_rank ||
+                        nextM.id === METRIC.clutter;
+                      const goodDelta = delta !== 0 && (lowerIsBetter ? delta < 0 : delta > 0);
+                      const badDelta = delta !== 0 && (lowerIsBetter ? delta > 0 : delta < 0);
+
+                      return (
+                        <div
+                          key={nextM.id}
+                          className="rounded-lg bg-[#1a1a1f] px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-zinc-300">
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-medium text-zinc-300">
+                                {nextM.id}
+                              </span>
+                              <span className="truncate">{nextM.label.split('(')[0].trim()}</span>
+                            </span>
+                            {nextM.pass !== undefined && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                                  nextM.pass
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {nextM.pass ? 'Pass' : 'Fail'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-baseline justify-between font-mono">
+                            <span className="text-xs text-zinc-400">
+                              {baseM ? formatMetricVal(baseM.value, baseM.unit) : '—'}
+                              <span className="mx-1.5 text-zinc-600">→</span>
+                              <strong className="text-zinc-100">
+                                {formatMetricVal(nextM.value, nextM.unit)}
+                              </strong>
+                            </span>
+                            <span
+                              className={`text-xs font-medium ${
+                                goodDelta
+                                  ? 'text-emerald-400'
+                                  : badDelta
+                                    ? 'text-rose-400'
+                                    : 'font-sans text-zinc-500'
+                              }`}
+                            >
+                              {delta === 0 ? 'no change' : `${delta > 0 ? '+' : ''}${delta}`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="mt-4 border-t border-zinc-800/80 pt-3 text-xs text-zinc-500">
+                  Predicted visual attention only — validate any kept change on live traffic in Step 7.
+                </p>
+              </aside>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-zinc-800 bg-[#131316] p-5 text-xs text-zinc-300">
+              No live-rendered attention scores are available for this run (upload mode or copy-only variants). Your blind ranking and Keep/Kill decisions are locked and ready to export.
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ═══════════════ COLLAPSED SUMMARY ROW AFTER REVEAL ═══════════════ */}
+      {isRevealed && (
+        <div className="mb-4 rounded-xl border border-zinc-800 bg-[#131316] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-zinc-300">
+              <IconLock size={12} className="shrink-0 text-zinc-400" />
+              <span>
+                Your ranking: <strong className="font-medium text-zinc-100">{lockedRankingLabel}</strong>
+              </span>
+              <span className="text-zinc-600">·</span>
+              <span>
+                kept <span className="font-mono text-zinc-100">{keptDecisionCount}</span>, killed{' '}
+                <span className="font-mono text-zinc-100">{killedDecisionCount}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="toggle-locked-details-btn"
+              aria-expanded={showLockedDetails}
+              onClick={() => setShowLockedDetails((v) => !v)}
+              className="rounded-md bg-[#1a1a1f] px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              Details {showLockedDetails ? '▴' : '▾'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════ BLIND RANKING CARDS (collapsed after reveal unless Details expanded) ═══════════════ */}
+      {(!isRevealed || showLockedDetails) && (
+      <>
+      <section className="mb-8" aria-labelledby="rank-heading">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="rank-heading" className="text-sm font-semibold text-zinc-100">
+              1. Rank by &ldquo;fits our brand and message&rdquo;
+            </h2>
+            <p className="text-xs text-zinc-400">
+              {isRevealed
+                ? 'Locked blind ranking recorded before scores were shown.'
+                : 'Drag cards (or use the arrow buttons) to put your #1 brand fit first. No scores are shown.'}
+            </p>
+          </div>
+          {!isRevealed && (
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-1 text-xs text-zinc-400">
+              <IconLock size={11} />
+              Double-blind mode active
+            </span>
+          )}
+        </div>
+
+        <div
+          className={`grid gap-4 ${
+            ranking.length <= 2
+              ? 'md:grid-cols-2'
+              : ranking.length === 3
+                ? 'md:grid-cols-3'
+                : 'md:grid-cols-2 xl:grid-cols-4'
+          }`}
+        >
+          {ranking.map((itemId, rankIdx) => {
+            const isOriginal = itemId === 'original';
+            const variant = reviewableVariants.find((v) => v.id === itemId);
+            const shot = isOriginal ? originalShot : variant?.shot;
+            const sc = isRevealed ? agent.scores.find((s) => s.variantId === itemId) : undefined;
+
+            return (
+              <div
+                key={itemId}
+                draggable={!isRevealed}
+                onDragStart={() => !isRevealed && setDragId(itemId)}
+                onDragOver={(e) => !isRevealed && e.preventDefault()}
+                onDrop={() => handleDrop(itemId)}
+                onDragEnd={() => setDragId(null)}
+                data-testid={`rank-card-${itemId}`}
+                className={`flex flex-col overflow-hidden rounded-xl border transition-all ${
+                  dragId === itemId
+                    ? 'border-amber-400 opacity-60'
+                    : rankIdx === 0
+                      ? 'border-amber-500/60 bg-[#15151a]'
+                      : 'border-zinc-800 bg-[#131316]'
+                } ${!isRevealed ? 'cursor-grab active:cursor-grabbing' : ''}`}
+              >
+                {/* Rank header */}
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    {!isRevealed && <IconGrip size={14} className="text-zinc-500" />}
+                    <span
+                      className={`rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                        rankIdx === 0
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'bg-zinc-800 text-zinc-200'
+                      }`}
+                    >
+                      #{rankIdx + 1}
+                    </span>
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {isOriginal ? 'Original' : itemId.toUpperCase()}
+                    </span>
+                  </div>
+
+                  {!isRevealed ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={rankIdx === 0}
+                        onClick={() => moveRank(itemId, -1)}
+                        aria-label={`Move ${itemId} higher in rank`}
+                        className="rounded-md bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30"
+                      >
+                        <IconArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rankIdx === ranking.length - 1}
+                        onClick={() => moveRank(itemId, 1)}
+                        aria-label={`Move ${itemId} lower in rank`}
+                        className="rounded-md bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30"
+                      >
+                        <IconArrowDown size={12} />
+                      </button>
+                    </div>
+                  ) : sc ? (
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        (sc.deltas.M1_rel ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {(sc.deltas.M1_rel ?? 0) >= 0 ? '+' : ''}
+                      {Math.round((sc.deltas.M1_rel ?? 0) * 100)}% CTA
+                    </span>
+                  ) : (
+                    <span className="text-xs text-zinc-500">
+                      {isOriginal ? 'Baseline' : 'Unscored'}
+                    </span>
+                  )}
+                </div>
+
+                {/* Screenshot or CSS body */}
+                {shot ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomImg({
+                        label: isOriginal ? 'Original page' : `Variant ${itemId.toUpperCase()}`,
+                        src: shot.dataUrl,
+                      })
+                    }
+                    className="group relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/80 bg-zinc-950"
+                  >
+                    <img
+                      src={shot.dataUrl}
+                      alt={isOriginal ? 'Original screenshot' : `Variant ${itemId} screenshot`}
+                      className="h-full w-full object-cover object-top"
+                    />
+                    <span className="absolute right-2 bottom-2 rounded-md bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100">
+                      Zoom
+                    </span>
+                  </button>
+                ) : (
+                  <div className="border-b border-zinc-800/80 bg-zinc-950 p-3">
+                    <pre className="eyeline-scroll max-h-28 overflow-auto font-mono text-[11px] text-zinc-300">
+                      {variant?.css || 'Copy change only'}
+                    </pre>
+                  </div>
+                )}
+
+                <div className="p-3 text-xs text-zinc-400">
+                  {isOriginal ? (
+                    <span>Current live page without modifications.</span>
+                  ) : (
+                    <ul className="space-y-1">
+                      {variant?.ops.map((o, i) => (
+                        <li key={i} className="truncate text-zinc-300">
+                          • {OP_LABELS[o.opId]}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ═══════════════ PER-CHANGE KEEP / KILL + INLINE RUBBER-STAMP GUARD ═══════════════ */}
+      <section aria-labelledby="decisions-heading" className="rounded-xl border border-zinc-800 bg-[#131316] p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+          <div>
+            <h2 id="decisions-heading" className="text-sm font-semibold text-zinc-100">
+              2. Keep or kill each proposed change
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              A short reason in your own words (4+ words) is required for every change you keep — prevents rubber-stamping AI suggestions.
+            </p>
+          </div>
+          {!isRevealed && (
+            <div className="text-xs text-zinc-400">
+              <span className="font-mono">{allOpEntries.length - undecidedCount}/{allOpEntries.length}</span> decided
+            </div>
+          )}
+        </div>
+
+        {reviewableVariants.length === 0 ? (
+          <p className="text-xs text-zinc-400">
+            All variants were rejected by safety guardrails. Click below to lock your review and continue to Export.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {reviewableVariants.map((v) => {
+              const hyp = hypById.get(agent.variantHypothesis[v.id] ?? '');
+              const isCopy = hyp?.kind === 'copy';
+              return (
+                <div key={v.id} className="rounded-lg bg-[#18181d] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-zinc-200">
+                        Variant {v.id.toUpperCase()}
+                      </span>
+                      {isCopy && (
+                        <span className="rounded bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-300">
+                          Copy
+                        </span>
+                      )}
+                    </div>
+                    {hyp && (
+                      <span className="max-w-xl truncate text-xs text-zinc-500">
+                        {hyp.claim}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    {v.ops.map((op, idx) => {
+                      const key = opKey(v.id, op.opId, idx);
+                      const d = drafts[key] ?? { choice: null, reason: '' };
+                      const target = elById.get(op.targetElId);
+                      const qual = reasonQuality(d.reason);
+                      const showGuardError = d.choice === 'keep' && !qual.ok;
+
+                      return (
+                        <div
+                          key={key}
+                          data-testid={`op-row-${v.id}-${op.opId}`}
+                          className="rounded-lg bg-[#131316] p-3.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="text-xs font-semibold text-zinc-100">
+                                {OP_LABELS[op.opId]}
+                              </div>
+                              <div className="mt-0.5 text-xs text-zinc-400">
+                                Target:{' '}
+                                <span className="text-zinc-300">
+                                  {target ? formatRole(target.role) : op.targetElId}
+                                </span>
+                                {target?.text ? ` — "${target.text.slice(0, 46)}"` : ''}
+                                {op.targetElId === ctaElId ? ' (Primary CTA)' : ''}
+                              </div>
+                            </div>
+
+                            {/* Keep / Kill toggle */}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isRevealed}
+                                data-testid={`keep-${v.id}-${op.opId}`}
+                                onClick={() => setOpChoice(key, 'keep')}
+                                aria-pressed={d.choice === 'keep'}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-default ${
+                                  d.choice === 'keep'
+                                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                                    : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-200'
+                                }`}
+                              >
+                                <IconCheck size={13} />
+                                <span>Keep</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isRevealed}
+                                data-testid={`kill-${v.id}-${op.opId}`}
+                                onClick={() => setOpChoice(key, 'kill')}
+                                aria-pressed={d.choice === 'kill'}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-default ${
+                                  d.choice === 'kill'
+                                    ? 'border-rose-500 bg-rose-500/20 text-rose-300'
+                                    : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-rose-500/50 hover:text-rose-200'
+                                }`}
+                              >
+                                <IconX size={13} />
+                                <span>Kill</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Reason input (no RigorBadge chip box; inline text only when invalid) */}
+                          <div className="mt-3">
+                            <label htmlFor={`reason-${key}`} className="sr-only">
+                              Reason for {OP_LABELS[op.opId]}
+                            </label>
+                            <input
+                              id={`reason-${key}`}
+                              data-testid={`reason-${v.id}-${op.opId}`}
+                              type="text"
+                              disabled={isRevealed}
+                              value={d.reason}
+                              onChange={(e) => setOpReason(key, e.target.value)}
+                              placeholder={
+                                d.choice === 'keep'
+                                  ? 'Required: explain why this fits your brand and visitor goal (4+ words)'
+                                  : d.choice === 'kill'
+                                    ? 'Optional: explain why you are skipping this change'
+                                    : 'Choose Keep or Kill above, then add your reason'
+                              }
+                              className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-75 ${
+                                showGuardError
+                                  ? 'border-rose-500/60 focus:border-rose-400'
+                                  : 'border-zinc-800 focus:border-amber-500'
+                              }`}
+                            />
+                            {showGuardError && (
+                              <p className="mt-1.5 text-xs text-rose-400">
+                                {qual.hint ?? 'Say why in your own words'} (4+ words)
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Reveal Scores Primary CTA */}
+        {!isRevealed && (
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-zinc-800/80 pt-4">
+            <div className="text-xs text-zinc-400">
+              {undecidedCount > 0 ? (
+                <span>
+                  Choose <strong className="text-zinc-200">Keep</strong> or{' '}
+                  <strong className="text-zinc-200">Kill</strong> on {undecidedCount} remaining change
+                  {undecidedCount === 1 ? '' : 's'} to unlock scores.
+                </span>
+              ) : invalidKeepCount > 0 ? (
+                <span className="text-zinc-300">
+                  Add a real reason (4+ words, no &ldquo;ok/looks good&rdquo;) for {invalidKeepCount}{' '}
+                  kept change{invalidKeepCount === 1 ? '' : 's'}.
+                </span>
+              ) : (
+                <span className="text-emerald-400">
+                  All changes reviewed. Ready to lock your blind judgments and reveal model scores.
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="reveal-scores-btn"
+              disabled={!canReveal}
+              onClick={handleRevealClick}
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <IconUnlock size={15} />
+              <span>{agent.scores.length > 0 ? 'Reveal scores' : 'Lock review & continue'}</span>
+            </button>
+          </div>
+        )}
+      </section>
+      </>
+      )}
+
+      {/* Screenshot zoom modal */}
+      {zoomImg && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={zoomImg.label}
+          onClick={() => setZoomImg(null)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-xl border border-zinc-700 bg-[#131316]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
+              <span className="text-xs font-semibold text-zinc-200">{zoomImg.label}</span>
+              <button
+                type="button"
+                onClick={() => setZoomImg(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                aria-label="Close zoom preview"
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+            <div className="p-3">
+              <img
+                src={zoomImg.src}
+                alt={zoomImg.label}
+                className="max-h-[78vh] w-full rounded-lg object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

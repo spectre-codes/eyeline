@@ -1,0 +1,164 @@
+// Headless Chromium launcher: @sparticuz/chromium on Vercel/Lambda, a local Chromium in dev
+// (CHROMIUM_PATH, or the newest Playwright-cached build). Shared context hardening + SSRF routing.
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Browser, BrowserContext, Page, Route } from 'playwright-core';
+import type { Viewport } from '../contracts';
+import { EgressUnavailableError, startEgressProxy, type EgressProxy } from './egress';
+import { makeRequestChecker, MAX_MEDIA_BYTES, MAX_RESPONSE_BYTES, type LookupFn } from './ssrf';
+
+export const VIEWPORTS:Record<Viewport, { width:number; height:number; isMobile:boolean; hasTouch:boolean; userAgent:string }> = {
+  desktop: {
+    width: 1440, height: 900, isMobile: false, hasTouch: false,
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 EYELINE/1.0 (+landing-page review)',
+  },
+  mobile: {
+    width: 390, height: 844, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36 EYELINE/1.0 (+landing-page review)',
+  },
+};
+
+export const NO_MOTION_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
+
+function localChromium(): string|undefined {
+  if (process.env.CHROMIUM_PATH && existsSync(process.env.CHROMIUM_PATH)) return process.env.CHROMIUM_PATH;
+  const base = join(homedir(), '.cache', 'ms-playwright');
+  if (!existsSync(base)) return undefined;
+  const dirs = readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]));
+  for (const d of dirs) {
+    for (const rel of ['chrome-linux64/chrome', 'chrome-linux/chrome', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-win/chrome.exe']) {
+      const p = join(base, d, rel);
+      if (existsSync(p)) return p;
+    }
+  }
+  return undefined;
+}
+
+export const onServerless = () => !!(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+const egressOf = new WeakMap<Browser, EgressProxy>();
+
+/**
+ * Launch headless Chromium. By default every connection goes through the egress guard
+ * (lib/server/egress.ts), which enforces the SSRF rule at the network layer, redirect hops
+ * included. `egressGuard:false` is only for our own scripts that load the local demo server.
+ */
+export async function launchBrowser(opts:{ egressGuard?:boolean; lookup?:LookupFn; proxyHost?:string } = {}): Promise<Browser> {
+  // defence in depth: the deployed functions never browse without the guard
+  if (opts.egressGuard === false && onServerless()) throw new EgressUnavailableError('refusing to browse without the egress guard on a server');
+  // the guard starts BEFORE Chromium: if it cannot start, this throws and no browser is launched
+  const guard = opts.egressGuard === false ? null : await startEgressProxy({ lookup: opts.lookup, host: opts.proxyHost });
+  const { chromium } = await import('playwright-core');
+  // '<-loopback>' removes Chromium's implicit proxy bypass for localhost/127.0.0.1
+  const proxy = guard ? { server: guard.server, bypass: '<-loopback>' } : undefined;
+  const guardArgs = guard ? ['--proxy-bypass-list=<-loopback>'] : [];
+  let browser:Browser;
+  try {
+    const local = onServerless() ? undefined : localChromium();
+    if (local) {
+      browser = await chromium.launch({ executablePath: local, headless: true, proxy, args: ['--disable-dev-shm-usage', '--no-first-run', '--mute-audio', ...guardArgs] });
+    } else {
+      const sparticuz = (await import('@sparticuz/chromium')).default;
+      browser = await chromium.launch({ executablePath: await sparticuz.executablePath(), args: [...sparticuz.args, ...guardArgs], headless: true, proxy });
+    }
+  } catch (e) {
+    await guard?.close();
+    throw e;
+  }
+  if (guard) {
+    egressOf.set(browser, guard);
+    browser.on('disconnected', () => { void guard.close(); });
+  }
+  return browser;
+}
+
+/** Close the browser AND its egress guard (call in `finally`; safe to call twice). */
+export async function closeBrowser(browser:Browser): Promise<void> {
+  await browser.close().catch(() => {});
+  await egressOf.get(browser)?.close();
+}
+
+/** Hosts the egress guard refused for this browser (redirect hops to private addresses etc.). */
+export function egressBlocked(browser:Browser): string[] {
+  return egressOf.get(browser)?.blocked ?? [];
+}
+
+export async function browserAvailable(): Promise<{ available:boolean; detail:string }> {
+  if (onServerless()) {
+    const bin = join(process.cwd(), 'node_modules', '@sparticuz', 'chromium', 'bin', 'chromium.br');
+    return existsSync(bin)
+      ? { available: true, detail: '@sparticuz/chromium (serverless)' }
+      : { available: false, detail: '@sparticuz/chromium binary not found in the function bundle' };
+  }
+  const local = localChromium();
+  return local ? { available: true, detail: 'local Chromium' } : { available: false, detail: 'no local Chromium: set CHROMIUM_PATH' };
+}
+
+export type ContextOpts = { allowPrivate?:boolean; lookup?:LookupFn; notes?:string[] };
+
+/** New incognito context for a viewport: SSRF-checked routing on EVERY request, no downloads/permissions/SW. */
+export async function newSafeContext(browser:Browser, viewport:Viewport, opts:ContextOpts = {}): Promise<BrowserContext> {
+  const v = VIEWPORTS[viewport];
+  const context = await browser.newContext({
+    viewport: { width: v.width, height: v.height },
+    screen: { width: v.width, height: v.height },
+    deviceScaleFactor: 1,
+    isMobile: v.isMobile,
+    hasTouch: v.hasTouch,
+    userAgent: v.userAgent,
+    acceptDownloads: false,
+    permissions: [],
+    serviceWorkers: 'block',
+    locale: 'en-US',
+    javaScriptEnabled: true,
+    ignoreHTTPSErrors: false,
+  });
+  const allowed = makeRequestChecker(opts.lookup, { allowPrivate: opts.allowPrivate });
+  let blocked = 0;
+  await context.route('**/*', async (route:Route) => {
+    const req = route.request();
+    if (!(await allowed(req.url()))) {
+      blocked++;
+      if (blocked <= 3) opts.notes?.push(`Blocked a request to a non-public address (${new URL(req.url()).hostname})`);
+      return route.abort('blockedbyclient');
+    }
+    const type = req.resourceType();
+    if (type === 'media') return route.abort('blockedbyclient'); // audio/video: never needed for a still screenshot
+    if (type === 'document') {
+      // documents: fetch ourselves so the size is capped
+      try {
+        // (a 3xx is handed to Chromium, which follows it without calling this handler again: the
+        // egress guard checks those hops, and openPage enforces MAX_REDIRECTS on the recorded chain)
+        const resp = await route.fetch({ maxRedirects: 0, timeout: 15_000 });
+        const body = await resp.body();
+        if (body.byteLength > MAX_RESPONSE_BYTES) return route.abort('blockedbyclient');
+        return route.fulfill({ response: resp, body });
+      } catch {
+        return route.abort('failed');
+      }
+    }
+    return route.continue();
+  });
+  // Size cap on sub-resources by declared length (they stream straight to the browser).
+  context.on('response', (res) => {
+    const len = Number(res.headers()['content-length'] ?? 0);
+    const cap = res.request().resourceType() === 'image' ? MAX_MEDIA_BYTES : MAX_RESPONSE_BYTES;
+    if (len > cap) opts.notes?.push(`Skipped an oversized ${res.request().resourceType()} (${(len / 1e6).toFixed(1)} MB)`);
+  });
+  return context;
+}
+
+export async function hardenPage(page:Page) {
+  page.on('dialog', (d) => d.dismiss().catch(() => {}));
+  page.on('popup', (p) => p.close().catch(() => {}));
+  page.on('download', (d) => d.cancel().catch(() => {}));
+}
+
+export async function settle(page:Page, notes?:string[]) {
+  const t0 = Date.now();
+  await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => notes?.push('Network still busy after 6 s; continuing'));
+  await page.addStyleTag({ content: NO_MOTION_CSS }).catch(() => {});
+  await page.waitForTimeout(800);
+  return Date.now() - t0;
+}

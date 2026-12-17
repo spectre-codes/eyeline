@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --surface-0: #0c0c0e;
+    --surface-1: #131316;
+    --surface-2: #1a1a1f;
+    --surface-3: #232329;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --accent: #f59e0b;
+    --accent-soft: rgba(245, 158, 11, 0.14);
+    color-scheme: dark;
+  }
+
+  html {
+    font-family: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    background-color: var(--surface-0);
+    color: #f4f4f5;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  /* Accessible visible focus rings everywhere */
+  *:focus-visible {
+    outline: 2px solid #f59e0b;
+    outline-offset: 2px;
+  }
+}
+
+/* Custom sleek range slider for heatmap opacity and A/B inputs */
+input[type="range"].eyeline-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].eyeline-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #27272a;
+}
+
+input[type="range"].eyeline-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #0c0c0e;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.5);
+  transition: transform 0.12s ease;
+}
+
+input[type="range"].eyeline-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="range"].eyeline-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #27272a;
+}
+
+input[type="range"].eyeline-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #0c0c0e;
+}
+
+/* Scanpath draw-in animation (plays once on reveal) */
+@keyframes eyeline-dash-draw {
+  from {
+    stroke-dashoffset: 1000;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes eyeline-node-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.eyeline-scanpath-line {
+  stroke-dasharray: 1000;
+  stroke-dashoffset: 1000;
+  animation: eyeline-dash-draw 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.eyeline-scanpath-node {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: eyeline-node-pop 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .eyeline-scanpath-line {
+    stroke-dashoffset: 0;
+    animation: none;
+  }
+  .eyeline-scanpath-node {
+    opacity: 1;
+    animation: none;
+  }
+}
+
+/* Subtle custom scrollbars for drawers and code panes */
+.eyeline-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.eyeline-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.eyeline-scroll::-webkit-scrollbar-thumb {
+  background: #2e2e35;
+  border-radius: 9999px;
+}
+
+.eyeline-scroll::-webkit-scrollbar-thumb:hover {
+  background: #3f3f48;
+}

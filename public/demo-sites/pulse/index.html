@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulse · Weekly team check-ins in two minutes</title>
+<meta name="description" content="Pulse is a fictional team check-in product used as an EYELINE demo (control) page.">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#111827;background:#f7f7fb;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  header{display:flex;align-items:center;justify-content:space-between;padding:24px 64px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:22px}
+  .logo svg{width:28px;height:28px}
+  nav ul{display:flex;gap:28px;list-style:none;font-size:15px;color:#4b5563}
+  .hero{max-width:1100px;margin:0 auto;padding:90px 32px 40px;text-align:center}
+  .eyebrow{display:inline-block;font-size:13px;font-weight:600;color:#4338ca;background:#e0e7ff;padding:6px 12px;border-radius:999px;margin-bottom:26px}
+  h1{font-size:64px;line-height:1.05;letter-spacing:-1.5px;margin-bottom:22px}
+  .sub{font-size:20px;line-height:1.55;color:#4b5563;max-width:680px;margin:0 auto 40px}
+  .cta{display:inline-block;background:#4338ca;color:#fff;font-weight:700;font-size:19px;padding:18px 34px;border-radius:12px;box-shadow:0 12px 24px -10px rgba(67,56,202,.6)}
+  .small{margin-top:16px;font-size:14px;color:#6b7280}
+  .preview{max-width:880px;margin:56px auto 0;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:0 32px}
+  .card{background:#fff;border-radius:14px;padding:18px;text-align:left;border:1px solid #e5e7eb}
+  .card b{display:block;font-size:14px;margin-bottom:10px;color:#374151}
+  .dots{display:flex;gap:6px}
+  .dots span{width:22px;height:22px;border-radius:6px;background:#e5e7eb}
+  .dots span.on{background:#818cf8}
+  footer{padding:60px 64px;color:#6b7280;font-size:14px;text-align:center}
+  @media (max-width:800px){
+    header{padding:16px 20px}
+    nav{display:none}
+    .hero{padding:48px 20px 24px}
+    h1{font-size:38px}
+    .sub{font-size:17px;margin-bottom:28px}
+    .cta{font-size:17px;padding:16px 26px}
+    .preview{grid-template-columns:1fr;padding:0 20px;margin-top:32px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="/" aria-label="Pulse home">
+    <svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#4338ca"/><path d="M5 15h5l2-5 4 10 2-5h5" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    Pulse
+  </a>
+  <nav aria-label="Main"><ul><li><a href="#how">How it works</a></li><li><a href="#pricing">Pricing</a></li><li><a href="#login">Log in</a></li></ul></nav>
+</header>
+<main>
+  <section class="hero">
+    <span class="eyebrow">For teams of 5 to 50</span>
+    <h1>Know how your team is really doing.</h1>
+    <p class="sub">Pulse asks three questions every Friday and turns the answers into one clear weekly summary. Setup takes 2 minutes, no meetings needed.</p>
+    <a class="cta" href="#start">Start your free team check-in</a>
+    <p class="small">Free for teams up to 10 people.</p>
+  </section>
+  <section class="preview" aria-label="Example summary">
+    <div class="card"><b>Energy this week</b><div class="dots"><span class="on"></span><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div></div>
+    <div class="card"><b>Blocked on something?</b><div class="dots"><span class="on"></span><span></span><span></span><span></span><span></span></div></div>
+    <div class="card"><b>Workload</b><div class="dots"><span class="on"></span><span class="on"></span><span class="on"></span><span></span><span></span></div></div>
+  </section>
+</main>
+<footer>Pulse is a demo page for EYELINE.</footer>
+</body>
+</html>

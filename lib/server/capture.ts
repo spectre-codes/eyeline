@@ -1,0 +1,163 @@
+// Page capture: one browser session, desktop 1440×900 then mobile 390×844, first-screen JPEG
+// screenshots + DOM elements + palette + page text. Used by /api/capture and scripts/precompute-demos.ts.
+import { randomUUID } from 'node:crypto';
+import jpeg from 'jpeg-js';
+import type { Browser, Page } from 'playwright-core';
+import type { CaptureOut, El, Shot, Viewport } from '../contracts';
+import { deltaE2000Rgb, kmeansColors, parseColor, toHex, type RGB } from '../engine/color';
+import { VIEWPORTS, closeBrowser, egressBlocked, hardenPage, launchBrowser, newSafeContext, settle, type ContextOpts } from './browser';
+import { BOT_CHECK_JS, DISMISS_COOKIES_JS, EXTRACT_JS, MEASURE_JS } from './inpage';
+import { EGRESS_HEADER } from './egress';
+import { assertSafeUrl, MAX_REDIRECTS, SsrfError } from './ssrf';
+
+export class CaptureError extends Error {
+  constructor(public code:'blocked_by_site'|'capture_failed'|'timeout'|'invalid_url'|'blocked_url', message:string) {
+    super(message);
+  }
+}
+
+type Extracted = { elements:El[]; ctaCandidates:string[]; palette:string[]; pageText:string; title:string };
+
+export async function openPage(browser:Browser, url:string, viewport:Viewport, notes:string[], opts:ContextOpts = {}): Promise<Page> {
+  const context = await newSafeContext(browser, viewport, { ...opts, notes });
+  const page = await context.newPage();
+  await hardenPage(page);
+  let res;
+  try {
+    res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+  } catch (e) {
+    const msg = (e as Error).message;
+    const refused = egressBlocked(browser);
+    if (refused.length) throw new CaptureError('blocked_url', `The page redirected to a non-public address (${refused[refused.length - 1]}); refusing.`);
+    if (/timeout/i.test(msg)) throw new CaptureError('timeout', 'The page took too long to start loading.');
+    throw new CaptureError('capture_failed', `Could not open the page (${msg.split('\n')[0].slice(0, 120)}).`);
+  }
+  const status = res?.status() ?? 0;
+  let hops = 0;
+  for (let r = res?.request().redirectedFrom(); r; r = r.redirectedFrom()) hops++;
+  if (hops > MAX_REDIRECTS) throw new CaptureError('capture_failed', `The page redirected ${hops} times (max ${MAX_REDIRECTS}).`);
+  if (res?.headers()[EGRESS_HEADER]) {
+    throw new CaptureError('blocked_url', `The page redirected to a non-public address (${new URL(res.url()).hostname}); refusing.`);
+  }
+  if (status === 403 || status === 429) throw new CaptureError('blocked_by_site', `The site refused automated access (HTTP ${status}).`);
+  if (status >= 400) throw new CaptureError('capture_failed', `The page returned HTTP ${status}.`);
+  if (viewport === 'desktop') notes.push(`Opened ${new URL(page.url()).host} (HTTP ${status})`);
+  await settle(page, viewport === 'desktop' ? notes : undefined);
+  const cookie = (await page.evaluate(DISMISS_COOKIES_JS).catch(() => '')) as string;
+  if (cookie) { notes.push(`${cookie} (${viewport})`); await page.waitForTimeout(500); }
+  if (await page.evaluate(BOT_CHECK_JS).catch(() => false)) {
+    throw new CaptureError('blocked_by_site', 'The site shows a bot check. EYELINE never bypasses those: upload a screenshot instead.');
+  }
+  await page.evaluate('window.scrollTo(0, 0)').catch(() => {});
+  return page;
+}
+
+export async function screenshot(page:Page, viewport:Viewport): Promise<Shot> {
+  const v = VIEWPORTS[viewport];
+  const buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: false, animations: 'disabled', caret: 'hide' });
+  return { viewport, width: v.width, height: v.height, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}` };
+}
+
+export function decodeJpegDataUrl(dataUrl:string): { width:number; height:number; data:Uint8Array } {
+  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  const img = jpeg.decode(Buffer.from(b64, 'base64'), { useTArray: true, formatAsRGBA: true });
+  return { width: img.width, height: img.height, data: img.data };
+}
+
+/** Palette: CSS colours of the main buttons/headline + k-means(5) of the first screen, deduped (ΔE < 6). */
+export function buildPalette(cssColors:string[], shot:Shot): string[] {
+  const img = decodeJpegDataUrl(shot.dataUrl);
+  const samples:RGB[] = [];
+  const step = Math.max(1, Math.floor(Math.sqrt((img.width * img.height) / 6000)));
+  for (let y = 0; y < img.height; y += step) for (let x = 0; x < img.width; x += step) {
+    const i = (y * img.width + x) * 4;
+    samples.push([img.data[i], img.data[i + 1], img.data[i + 2]]);
+  }
+  const fromCss = cssColors.map(parseColor).filter((c):c is RGB => !!c);
+  const fromPixels = kmeansColors(samples, 5).map((c) => c.center);
+  const out:RGB[] = [];
+  for (const c of [...fromCss, ...fromPixels]) if (out.every((p) => deltaE2000Rgb(p, c) >= 6)) out.push(c);
+  return out.slice(0, 8).map(toHex);
+}
+
+/**
+ * Normalise colours to hex. When no DOM ancestor paints a background (the page colour comes from a
+ * sibling/fixed layer, common on dark sites), take the dominant colour of the element's box in the
+ * screenshot instead of assuming white.
+ */
+function normaliseColors(els:(El & { bgFromPixels?:boolean })[], shot:Shot): El[] {
+  let img:ReturnType<typeof decodeJpegDataUrl>|null = null;
+  return els.map(({ bgFromPixels, ...e }) => {
+    const color = parseColor(e.color);
+    let bg = parseColor(e.bg);
+    if (bgFromPixels) {
+      const [x, y, w, h] = e.bbox;
+      if (y < shot.height && x < shot.width && w > 0 && h > 0) {
+        img ??= decodeJpegDataUrl(shot.dataUrl);
+        const samples:RGB[] = [];
+        const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+        const x1 = Math.min(img.width, Math.ceil(x + w)), y1 = Math.min(img.height, Math.ceil(y + h));
+        const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / 1500)));
+        for (let yy = y0; yy < y1; yy += step) for (let xx = x0; xx < x1; xx += step) {
+          const i = (yy * img.width + xx) * 4;
+          samples.push([img.data[i], img.data[i + 1], img.data[i + 2]]);
+        }
+        const dominant = kmeansColors(samples, 2)[0]?.center;
+        if (dominant) bg = dominant;
+      }
+    }
+    return { ...e, color: color ? toHex(color) : undefined, bg: bg ? toHex(bg) : undefined, text: e.text || undefined };
+  });
+}
+
+export async function capturePage(input:string, opts:ContextOpts & { browser?:Browser } = {}): Promise<CaptureOut> {
+  const notes:string[] = ['Resolving URL safely'];
+  let url:URL;
+  try {
+    url = opts.allowPrivate ? new URL(input) : await assertSafeUrl(input, opts.lookup);
+  } catch (e) {
+    if (e instanceof SsrfError) throw new CaptureError(e.code, e.message);
+    throw e;
+  }
+  const browser = opts.browser ?? (await launchBrowser({ egressGuard: !opts.allowPrivate, lookup: opts.lookup }));
+  try {
+    const shots:Shot[] = [];
+    const elements = { desktop: [] as El[], mobile: [] as El[] };
+    let meta:Extracted|null = null;
+    for (const viewport of ['desktop', 'mobile'] as Viewport[]) {
+      const page = await openPage(browser, url.href, viewport, notes, opts);
+      try {
+        const ex = (await page.evaluate(EXTRACT_JS)) as Extracted;
+        const shot = await screenshot(page, viewport);
+        shots.push(shot);
+        elements[viewport] = normaliseColors(ex.elements, shot);
+        notes.push(`Extracted ${ex.elements.length} elements (${viewport})`);
+        if (viewport === 'desktop') meta = ex;
+      } finally {
+        await page.context().close().catch(() => {});
+      }
+    }
+    const palette = buildPalette(meta?.palette ?? [], shots[0]);
+    return {
+      runId: randomUUID(),
+      shots,
+      elements,
+      ctaCandidates: meta?.ctaCandidates ?? [],
+      pageText: meta?.pageText ?? '',
+      palette,
+      notes,
+    };
+  } finally {
+    if (!opts.browser) await closeBrowser(browser);
+  }
+}
+
+/** Measure boxes for selectors in an open page (render route + tests). */
+export async function measure(page:Page, selectors:Record<string, string>, ctaElId:string, headlineElId?:string) {
+  return (await page.evaluate(`(${MEASURE_JS})(${JSON.stringify({ selectors, ctaElId, headlineElId })})`)) as {
+    boxes:Record<string, [number, number, number, number]|null>;
+    styles:Record<string, { color:string; bg:string; fontPx:number }>;
+    ctaInViewport:boolean;
+    overlapsHeadline:boolean;
+  };
+}

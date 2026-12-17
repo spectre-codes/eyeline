@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brewly · Fresh coffee, delivered</title>
+<meta name="description" content="Brewly is a fictional coffee subscription used as an EYELINE demo page.">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Georgia,"Times New Roman",serif;background:#fbf6ef;color:#2b1d14;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  .bar{display:flex;align-items:center;justify-content:space-between;padding:22px 56px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:24px;letter-spacing:.5px}
+  .logo svg{width:34px;height:34px}
+  nav ul{display:flex;gap:30px;list-style:none;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;color:#5b4636}
+  .hero{display:grid;grid-template-columns:1fr 1.15fr;gap:40px;align-items:center;padding:30px 56px 0;min-height:760px}
+  .copy{max-width:560px}
+  .kicker{font-family:system-ui,sans-serif;font-size:13px;letter-spacing:2px;text-transform:uppercase;color:#8a6a52;margin-bottom:18px}
+  h1{font-size:54px;line-height:1.08;font-weight:700;margin-bottom:22px}
+  .sub{font-family:system-ui,sans-serif;font-size:18px;line-height:1.6;color:#5b4636;margin-bottom:34px}
+  .cta{display:inline-block;font-family:system-ui,sans-serif;font-size:15px;padding:11px 22px;border:1px solid #d8c9b8;border-radius:4px;color:#b3a291;background:transparent}
+  .note{font-family:system-ui,sans-serif;font-size:13px;color:#a08c79;margin-top:16px}
+  .proof{display:flex;align-items:center;gap:10px;margin-top:44px;font-family:system-ui,sans-serif;font-size:14px;color:#6d5848}
+  .stars{color:#c98a2b;letter-spacing:2px}
+  .art{position:relative;height:720px;border-radius:28px;overflow:hidden}
+  .art svg{width:100%;height:100%;display:block}
+  .tag{position:absolute;right:28px;bottom:28px;background:#ffde59;color:#1d1209;font-family:system-ui,sans-serif;font-weight:800;font-size:20px;padding:14px 20px;border-radius:999px;transform:rotate(-6deg);box-shadow:0 8px 0 #1d1209}
+  .plans{padding:80px 56px;display:grid;grid-template-columns:repeat(3,1fr);gap:24px;font-family:system-ui,sans-serif}
+  .plan{background:#fff;border-radius:16px;padding:28px;border:1px solid #eadfd2}
+  .plan h3{font-family:Georgia,serif;font-size:22px;margin-bottom:8px}
+  .plan p{color:#6d5848;line-height:1.5}
+  .price{font-size:28px;font-weight:700;margin:14px 0}
+  @media (max-width:800px){
+    .bar{padding:16px 20px}
+    nav ul{display:none}
+    .hero{grid-template-columns:1fr;padding:10px 20px;min-height:0;gap:24px}
+    h1{font-size:36px}
+    .sub{font-size:16px;margin-bottom:24px}
+    .art{height:360px;order:-1}
+    .tag{font-size:15px;padding:10px 14px}
+    .plans{grid-template-columns:1fr;padding:40px 20px}
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="/" aria-label="Brewly home">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#2b1d14"/><path d="M13 15h13v8a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6z" fill="#fbf6ef"/><path d="M26 17h2a3 3 0 0 1 0 6h-2" stroke="#fbf6ef" stroke-width="2" fill="none"/></svg>
+    Brewly
+  </a>
+  <nav aria-label="Main">
+    <ul><li><a href="#plans">Plans</a></li><li><a href="#origins">Origins</a></li><li><a href="#gifts">Gifts</a></li><li><a href="#journal">Journal</a></li><li><a href="#login">Log in</a></li></ul>
+  </nav>
+</header>
+<main>
+  <section class="hero">
+    <div class="copy">
+      <p class="kicker">Small-batch coffee subscription</p>
+      <h1>Coffee roasted this week, at your door every two weeks.</h1>
+      <p class="sub">Single-origin beans from small farms, roasted to order and shipped within 48 hours. Plans from $14. Pause or cancel anytime.</p>
+      <a class="cta" href="#plans">Start my subscription</a>
+      <p class="note">Free shipping on every bag.</p>
+      <div class="proof"><span class="stars">★★★★★</span><span>Trusted by 12,000 coffee lovers</span></div>
+    </div>
+    <div class="art" aria-label="Illustration of a coffee cup and beans">
+      <svg viewBox="0 0 700 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <radialGradient id="sun" cx="50%" cy="45%" r="60%"><stop offset="0" stop-color="#ff7a1a"/><stop offset=".6" stop-color="#e8401c"/><stop offset="1" stop-color="#a3122a"/></radialGradient>
+          <linearGradient id="cup" x1="0" x2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d9e6ff"/></linearGradient>
+        </defs>
+        <rect width="700" height="720" fill="url(#sun)"/>
+        <g opacity=".9">
+          <circle cx="120" cy="120" r="70" fill="#ffd23f"/><circle cx="610" cy="140" r="46" fill="#2ec4b6"/>
+          <circle cx="90" cy="600" r="54" fill="#2ec4b6"/><circle cx="630" cy="610" r="80" fill="#ffd23f"/>
+        </g>
+        <g stroke="#1d1209" stroke-width="10" fill="none" opacity=".85">
+          <path d="M40 360 q60 -60 120 0 t120 0 t120 0 t120 0 t120 0 t120 0"/>
+          <path d="M40 420 q60 -60 120 0 t120 0 t120 0 t120 0 t120 0 t120 0"/>
+        </g>
+        <ellipse cx="350" cy="560" rx="230" ry="44" fill="#1d1209" opacity=".55"/>
+        <path d="M190 300h300v170a110 110 0 0 1-110 110h-80a110 110 0 0 1-110-110z" fill="url(#cup)" stroke="#1d1209" stroke-width="12"/>
+        <path d="M490 330h40a60 60 0 0 1 0 120h-40" fill="none" stroke="#1d1209" stroke-width="22"/>
+        <ellipse cx="340" cy="300" rx="150" ry="30" fill="#4a2511" stroke="#1d1209" stroke-width="12"/>
+        <path d="M280 250c-30-40 30-60 0-110M350 240c-30-40 30-60 0-110M420 250c-30-40 30-60 0-110" stroke="#fff" stroke-width="14" stroke-linecap="round" fill="none"/>
+        <g fill="#2b1206" stroke="#ffd23f" stroke-width="4">
+          <ellipse cx="160" cy="230" rx="30" ry="20" transform="rotate(-30 160 230)"/><ellipse cx="560" cy="270" rx="30" ry="20" transform="rotate(25 560 270)"/>
+          <ellipse cx="200" cy="520" rx="30" ry="20" transform="rotate(15 200 520)"/><ellipse cx="540" cy="500" rx="30" ry="20" transform="rotate(-20 540 500)"/>
+        </g>
+        <text x="350" y="420" text-anchor="middle" font-family="Georgia,serif" font-size="64" font-weight="700" fill="#e8401c">BREW</text>
+      </svg>
+      <div class="tag">Roasted Monday!</div>
+    </div>
+  </section>
+  <section class="plans" id="plans">
+    <div class="plan"><h3>Explorer</h3><p>One 250 g bag of a new origin every two weeks.</p><div class="price">$14</div></div>
+    <div class="plan"><h3>Daily</h3><p>Two bags of our house blend every two weeks.</p><div class="price">$24</div></div>
+    <div class="plan"><h3>Office</h3><p>1 kg of beans for the team, every week.</p><div class="price">$48</div></div>
+  </section>
+</main>
+</body>
+</html>

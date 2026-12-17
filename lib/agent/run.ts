@@ -1,0 +1,301 @@
+// Client-side agent orchestrator. Streams AgentStep[] to the UI through a callback (no SSE).
+//   1. diagnose (LLM via /api/llm, or offline rules) → ≤ 3 hypotheses
+//   2. build variants (≤ 3 ops each) → pre-render guardrails (contrast, palette, copy)
+//   3. render survivors live (URL runs only) → layout guardrail → re-run the model → VariantScore
+//      (kept in memory, NOT shown until the review gate)
+//   4. if no attention variant improves M1 by ≥ 20% relative → reflect once → one more round. Stop.
+// Budget: ≤ 2 LLM calls, ≤ 2 render calls, ≤ 90 s.
+import {
+  COPY_OPS, METRIC, METRIC_IDS, OP_IDS, isApiError,
+  type AgentResult, type AgentStep, type CaptureOut, type DiagnosePayload, type El, type GoalContract,
+  type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
+  type Variant, type VariantCtaStats, type VariantScore, type Viewport, type DurationS,
+} from '../contracts';
+import { ctaStatsFor, fairShareOf } from '../engine/ctaStats';
+import { checkLayout, preRenderGuard, withGuard } from '../engine/guardrails';
+import { metricDeltas, metricValue } from '../engine/metrics';
+import { offlineDiagnose } from '../engine/offlineRules';
+import { buildVariant, toVariant, type OpContext } from '../engine/ops';
+
+export const AGENT_BUDGET = { llmCalls: 2, renderCalls: 2, ms: 90_000, improvement: 0.2 } as const;
+
+export type PerceiveFn = (shot:Shot, ctx:{ durationS:DurationS; viewport:Viewport; elements:El[]; ctaElId:string; mobileElements?:El[] }) => Promise<Perception>;
+
+export type AgentDeps = {
+  llm:(kind:LlmKind, payload:DiagnosePayload) => Promise<LlmRes>;
+  /** absent for upload runs (no live page to render on) */
+  render?:(req:RenderReq) => Promise<RenderRes>;
+  perceive:PerceiveFn;
+  now?:() => number;
+};
+
+export type AgentInput = {
+  goal:GoalContract;
+  capture:Pick<CaptureOut, 'shots'|'elements'|'pageText'|'palette'>;
+  /** the revealed baseline perception (desktop, 1 s) */
+  baseline:Perception;
+  viewport?:Viewport;
+  onStep?:(step:AgentStep, all:AgentStep[]) => void;
+  signal?:AbortSignal;
+};
+
+export type AgentOutput = { result:AgentResult; variantPerceptions:Record<string, Perception>; variantElements:Record<string, El[]> };
+
+/** Compact, token-bounded payload for /api/llm (≤ ~3,500 input tokens). */
+export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): DiagnosePayload {
+  const els = input.capture.elements[viewport];
+  const shares = new Map(input.baseline.elShares.map((s) => [s.id, s]));
+  const elements = els
+    .filter((e) => shares.has(e.id))
+    .sort((a, b) => (shares.get(b.id)!.share - shares.get(a.id)!.share))
+    .slice(0, 24)
+    .map((e) => ({ id: e.id, role: e.role, text: e.text?.slice(0, 80), share: Math.round(shares.get(e.id)!.share * 1000) / 10, rank: shares.get(e.id)!.rank, bbox: e.bbox }));
+  return {
+    goal: { action: input.goal.action, audience: input.goal.audience, ctaElId: input.goal.ctaElId },
+    viewport,
+    metrics: input.baseline.metrics,
+    elements,
+    pageText: input.capture.pageText.slice(0, 1500),
+    palette: input.capture.palette.slice(0, 8),
+  };
+}
+
+/** Keep only valid hypotheses: known op ids, known targets, known metric ids, ≤ 3 ops, kind/ops consistent. */
+export function sanitizeHypotheses(hyps:Hypothesis[], elementIds:Set<string>, prefix:string): { kept:Hypothesis[]; dropped:string[] } {
+  const kept:Hypothesis[] = [];
+  const dropped:string[] = [];
+  for (const h of hyps) {
+    const kind:Hypothesis['kind'] = h.kind === 'copy' || h.ops.every((o) => COPY_OPS.includes(o.opId)) ? 'copy' : 'attention';
+    const ops = h.ops.filter((o) => {
+      const ok = OP_IDS.includes(o.opId) && elementIds.has(o.targetElId) && (kind === 'copy' ? COPY_OPS.includes(o.opId) : !COPY_OPS.includes(o.opId));
+      if (!ok) dropped.push(`${o.opId} → ${o.targetElId}`);
+      return ok;
+    }).slice(0, 3);
+    const evidence = h.evidenceMetricIds.filter((m) => (METRIC_IDS as readonly string[]).includes(m));
+    if (!ops.length || !evidence.length) { dropped.push(`hypothesis "${h.claim.slice(0, 40)}…"`); continue; }
+    kept.push({ ...h, id: `${prefix}${kept.length + 1}`, kind, ops, evidenceMetricIds: evidence });
+  }
+  return { kept: kept.slice(0, 3), dropped };
+}
+
+/** Replace boxes with the re-measured ones; drop elements that disappeared (e.g. decluttered). */
+export function mergeRenderedBoxes(base:El[], rendered:El[]|undefined, measuredIds:Set<string>): El[] {
+  if (!rendered) return base;
+  const byId = new Map(rendered.map((e) => [e.id, e]));
+  return base.flatMap((e) => {
+    const r = byId.get(e.id);
+    if (r) return [{ ...e, bbox: r.bbox, ...(r.color ? { color: r.color } : {}), ...(r.bg ? { bg: r.bg } : {}), ...(r.fontPx ? { fontPx: r.fontPx } : {}) }];
+    return measuredIds.has(e.id) ? [] : [e];
+  });
+}
+
+export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentOutput> {
+  const now = deps.now ?? (() => performance.now());
+  const t0 = now();
+  const viewport = input.viewport ?? 'desktop';
+  const elements = input.capture.elements[viewport];
+  const elementIds = new Set(elements.map((e) => e.id));
+  const steps:AgentStep[] = [];
+  const notes:string[] = [];
+  const llmModels:string[] = [];
+  let tokensIn = 0, tokensOut = 0, llmCalls = 0, renderCalls = 0;
+  let mode:AgentResult['mode'] = 'offline';
+  let outcome:AgentResult['outcome'] = 'experiments';
+  let stopReason:string|undefined;
+  const headlineCandidates:string[] = [];
+  const emit = (s:AgentStep) => { steps.push(s); input.onStep?.(s, steps); };
+  const timeLeft = () => AGENT_BUDGET.ms - (now() - t0);
+  const aborted = () => input.signal?.aborted;
+
+  const opCtx:OpContext = {
+    elements,
+    palette: input.capture.palette,
+    pageBg: elements.find((e) => e.role === 'headline')?.bg,
+  };
+
+  async function think(kind:LlmKind, payload:DiagnosePayload, prefix:string, round:1|2, tried:Variant[]): Promise<Hypothesis[]> {
+    const t = now();
+    let res:LlmRes|null = null;
+    if (llmCalls < AGENT_BUDGET.llmCalls) {
+      llmCalls++;
+      try { res = await deps.llm(kind, payload); } catch (e) { res = { fallback: 'offline', reason: (e as Error).message, steps: [] }; }
+    }
+    if (res && !isApiError(res) && !('fallback' in res)) {
+      for (const s of res.steps) {
+        emit(s);
+        if (s.model) { if (!llmModels.includes(s.model)) llmModels.push(s.model); tokensIn += s.tokensIn ?? 0; tokensOut += s.tokensOut ?? 0; }
+      }
+      const { kept, dropped } = sanitizeHypotheses(res.hypotheses, elementIds, prefix);
+      if (dropped.length) emit({ tool: 'validate.hypotheses', summary: `Dropped ${dropped.length} invalid item(s): ${dropped.slice(0, 3).join('; ')}`, ms: 0 });
+      for (const c of res.headlineCandidates) if (!headlineCandidates.includes(c)) headlineCandidates.push(c);
+      if (kept.length) { mode = 'llm'; return kept; }
+      emit({ tool: 'validate.hypotheses', summary: 'No valid hypotheses from the LLM: using offline rules', ms: 0 });
+    } else {
+      const reason = !res ? 'LLM budget used' : isApiError(res) ? res.message : res.reason;
+      for (const s of res && !isApiError(res) && 'steps' in res ? res.steps : []) { emit(s); tokensIn += s.tokensIn ?? 0; tokensOut += s.tokensOut ?? 0; }
+      emit({ tool: `llm.${kind}`, summary: `LLM unavailable (${reason}): offline rules mode`, ms: Math.round(now() - t) });
+      notes.push(`offline rules (${reason})`);
+    }
+    const t2 = now();
+    const shot = input.capture.shots.find((x) => x.viewport === viewport);
+    const hyps = offlineDiagnose({ perception: input.baseline, elements, ctaElId: input.goal.ctaElId, round, tried: tried.flatMap((v) => v.ops), screen: shot ? { w: shot.width, h: shot.height } : undefined })
+      .map((h, i) => ({ ...h, id: `${prefix}${i + 1}` }));
+    emit({ tool: `rules.${kind}`, summary: `${hyps.length} hypothes${hyps.length === 1 ? 'is' : 'es'} from deterministic rules (0 tokens)`, ms: Math.round(now() - t2) });
+    return hyps;
+  }
+
+  const allHyps:Hypothesis[] = [];
+  const allVariants:Variant[] = [];
+  const scores:VariantScore[] = [];
+  const ctaStats:VariantCtaStats[] = [];
+  const variantPerceptions:Record<string, Perception> = {};
+  const variantElements:Record<string, El[]> = {};
+  const variantHypothesis:Record<string, string> = {};
+  let nextVariant = 1;
+  const baseShot = input.capture.shots.find((x) => x.viewport === viewport);
+  const screen = { w: baseShot?.width ?? (viewport === 'desktop' ? 1440 : 390), h: baseShot?.height ?? (viewport === 'desktop' ? 900 : 844) };
+  const baselineFairShare = Math.round(fairShareOf(input.baseline.elShares.find((x) => x.id === input.goal.ctaElId), screen.w, screen.h) * 1000) / 1000;
+
+  async function experiment(hyps:Hypothesis[]): Promise<Variant[]> {
+    // build + pre-render guardrails
+    const t = now();
+    const built = hyps.map((h) => {
+      const v = buildVariant(`v${nextVariant++}`, h.ops, opCtx);
+      variantHypothesis[v.id] = h.id;
+      return { built: v, guarded: withGuard(v, preRenderGuard(v, input.capture.palette, input.capture.pageText)) };
+    });
+    const rejected = built.filter((b) => b.guarded.status === 'rejected');
+    emit({
+      tool: 'guardrails.check',
+      summary: `${built.length} variant(s): ${built.length - rejected.length} passed${rejected.length ? `, ${rejected.length} rejected (${rejected.map((r) => `${r.guarded.id}: ${r.guarded.reasons[0]}`).join('; ')})` : ''}`,
+      ms: Math.round(now() - t),
+    });
+    let variants = built.map((b) => toVariant(b.guarded));
+    const survivors = variants.filter((v) => v.status === 'ok');
+
+    if (!deps.render) {
+      if (survivors.length) emit({ tool: 'render.skip', summary: 'Live variant rendering needs a URL: here is the CSS patch to try instead', ms: 0 });
+      return variants;
+    }
+    if (!survivors.length) return variants;
+    if (renderCalls >= AGENT_BUDGET.renderCalls || timeLeft() < 15_000) {
+      emit({ tool: 'render.skip', summary: 'Render budget used: variants kept as CSS only', ms: 0 });
+      return variants;
+    }
+    renderCalls++;
+    const selectors:Record<string, string> = {};
+    for (const e of elements) if (e.selector) selectors[e.id] = e.selector;
+    const tr = now();
+    let res:RenderRes;
+    try {
+      res = await deps.render({
+        url: input.goal.url ?? '',
+        viewport,
+        variants: survivors.slice(0, 4).map((v) => ({ id: v.id, css: v.css, textChanges: v.textChanges })),
+        selectors,
+        ctaElId: input.goal.ctaElId,
+        headlineElId: elements.find((e) => e.role === 'headline')?.id,
+      });
+    } catch (e) {
+      res = { error_code: 'render_failed', message: (e as Error).message };
+    }
+    if (isApiError(res)) {
+      emit({ tool: 'browser.render', summary: `Live rendering failed (${res.message}): variants kept as CSS only`, ms: Math.round(now() - tr) });
+      return variants.map((v) => (v.status === 'ok' ? { ...v, status: 'render_failed' as const, reasons: [...v.reasons, res.message] } : v));
+    }
+    emit({ tool: 'browser.render', summary: `Rendered ${res.shots.filter((s) => s.shot).length}/${res.shots.length} variant(s) on the live page`, ms: Math.round(now() - tr) });
+
+    const measured = new Set(Object.keys(selectors));
+    for (const rs of res.shots) {
+      const idx = variants.findIndex((v) => v.id === rs.variantId);
+      if (idx < 0) continue;
+      let v = variants[idx];
+      if (!rs.shot) { variants[idx] = { ...v, status: 'render_failed', reasons: [...v.reasons, rs.error ?? 'render failed'] }; continue; }
+      v = withGuard({ ...v, shot: rs.shot }, checkLayout(rs.layout));
+      variants[idx] = v;
+      if (v.status !== 'ok') { emit({ tool: 'guardrails.layout', summary: `${v.id} rejected: ${v.reasons.at(-1)}`, ms: 0 }); continue; }
+      const hyp = hyps.find((h) => h.id === variantHypothesis[v.id]);
+      if (hyp?.kind === 'copy') continue; // copy ops are checked, not scored by attention
+      const els = mergeRenderedBoxes(elements, rs.elements, measured);
+      const tp = now();
+      const p = await deps.perceive(rs.shot, { durationS: 1, viewport, elements: els, ctaElId: input.goal.ctaElId, mobileElements: input.capture.elements.mobile });
+      variantPerceptions[v.id] = p;
+      variantElements[v.id] = els;
+      const deltas = metricDeltas(input.baseline.metrics, p.metrics);
+      // CTA numbers from the UNROUNDED shares, one rounding rule (ctaStats): M1 and M1_rel are both
+      // exactly 0 when |Δ| < 0.005 pp, so the UI can never show "-2%" next to "no change"
+      const st = ctaStatsFor(v.id, input.baseline, p, input.goal.ctaElId, screen);
+      ctaStats.push(st);
+      deltas[METRIC.cta_share] = st.ctaDeltaPp;
+      deltas.M1_rel = Math.round(st.relChangePct * 10) / 1000;
+      scores.push({ variantId: v.id, metrics: p.metrics, deltas });
+      emit({ tool: 'model.perceive', summary: `Re-measured ${v.id} with the attention model (score hidden until your review)`, ms: Math.round(now() - tp) });
+    }
+    return variants;
+  }
+
+  // ── round 1 ──
+  const payload = buildDiagnosePayload(input, viewport);
+  const h1 = await think('diagnose', payload, 'h', 1, []);
+  allHyps.push(...h1);
+  if (aborted()) throw new Error('aborted');
+  const r1 = await experiment(h1);
+  allVariants.push(...r1);
+  let rounds = 1;
+
+  // ── reflection (once) ──
+  const improved = scores.some((s) => {
+    const v = allVariants.find((x) => x.id === s.variantId);
+    return v?.status === 'ok' && (s.deltas.M1_rel ?? 0) >= AGENT_BUDGET.improvement;
+  });
+  const anyScored = scores.length > 0;
+  if (!aborted() && deps.render && anyScored && !improved && timeLeft() > 30_000) {
+    emit({ tool: 'agent.reflect', summary: `No variant raised CTA share (M1) by ≥ ${AGENT_BUDGET.improvement * 100}%: reflecting once`, ms: 0 });
+    const tried = r1.map((v) => ({ variantId: v.id, ops: v.ops, status: v.status, reasons: v.reasons, deltas: scores.find((s) => s.variantId === v.id)?.deltas }));
+    const h2 = await think('reflect', { ...payload, tried }, 'r', 2, r1);
+    const fresh = h2.filter((h) => !allHyps.some((x) => JSON.stringify(x.ops) === JSON.stringify(h.ops)));
+    if (fresh.length) {
+      allHyps.push(...fresh);
+      allVariants.push(...(await experiment(fresh)));
+      rounds = 2;
+    } else {
+      emit({ tool: 'agent.reflect', summary: 'Reflection produced no new experiment: stopping', ms: 0 });
+    }
+  } else if (improved) {
+    emit({ tool: 'agent.stop', summary: `A variant raised CTA attention by ≥ ${AGENT_BUDGET.improvement * 100}% (details hidden until your review): no reflection needed`, ms: 0 });
+  }
+
+  const llmUsed = steps.filter((s) => s.tool.startsWith('llm.') && s.model).length;
+  emit({ tool: 'agent.done', summary: `${allVariants.length} variant(s), ${scores.length} scored, ${llmUsed} LLM call(s)${mode === 'offline' ? ' (offline rules)' : ''}, ${renderCalls} render call(s), ${Math.round((now() - t0) / 100) / 10}s`, ms: Math.round(now() - t0) });
+
+  return {
+    result: {
+      mode, hypotheses: allHyps, headlineCandidates, variants: allVariants, scores, steps, variantHypothesis, rounds,
+      llmModels, tokens: { in: tokensIn, out: tokensOut }, notes,
+      ctaStats, baselineFairShare, outcome, stopReason, replay: null,
+    },
+    variantPerceptions,
+    variantElements,
+  };
+}
+
+/** HUD numbers derived from the steps (so they always match the agent log). */
+export function hudFromSteps(steps:AgentStep[]) {
+  const llm = steps.filter((s) => s.tool.startsWith('llm.') && s.model);
+  const offline = steps.some((s) => s.tool.startsWith('rules.'));
+  const lastModel = llm.at(-1)?.model;
+  return {
+    llmCalls: llm.length,
+    tokens: llm.reduce((a, s) => a + (s.tokensIn ?? 0) + (s.tokensOut ?? 0), 0),
+    model: lastModel ?? (offline ? 'offline rules' : '—'),
+    costEur: 0,
+    offline,
+  };
+}
+
+/** Top attention variant by M1 (for the disagreement prompt after "Reveal scores"). */
+export function topScoredVariant(scores:VariantScore[], variants:Variant[]): string|undefined {
+  return scores
+    .filter((s) => variants.find((v) => v.id === s.variantId)?.status === 'ok')
+    .sort((a, b) => (b.deltas.M1_rel ?? 0) - (a.deltas.M1_rel ?? 0) || (metricValue(b.metrics, METRIC.cta_share) ?? 0) - (metricValue(a.metrics, METRIC.cta_share) ?? 0))[0]?.variantId;
+}

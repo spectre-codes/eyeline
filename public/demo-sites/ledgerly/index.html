@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ledgerly · Invoices that chase themselves</title>
+<meta name="description" content="Ledgerly is a fictional B2B invoicing product used as an EYELINE demo page.">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#0f172a;background:#ffffff;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  .announce{background:#7c3aed;color:#fff;text-align:center;font-size:14px;padding:9px 16px;font-weight:600}
+  .announce a{text-decoration:underline;margin-left:8px}
+  header{display:flex;align-items:center;justify-content:space-between;padding:16px 48px;border-bottom:1px solid #e2e8f0}
+  .logo{display:flex;align-items:center;gap:8px;font-weight:800;font-size:22px;color:#1d4ed8}
+  .logo svg{width:30px;height:30px}
+  nav ul{display:flex;gap:22px;list-style:none;font-size:14.5px;color:#334155;font-weight:500}
+  .actions{display:flex;gap:12px;align-items:center;font-size:14.5px}
+  .actions .login{color:#334155;font-weight:500}
+  .actions .demo{background:#f59e0b;color:#111827;font-weight:700;padding:10px 16px;border-radius:8px}
+  .hero{display:grid;grid-template-columns:1fr 1fr;gap:48px;padding:56px 48px 28px;align-items:center}
+  h1{font-size:52px;line-height:1.08;letter-spacing:-1px;margin-bottom:18px}
+  .sub{font-size:18px;line-height:1.6;color:#475569;margin-bottom:28px;max-width:540px}
+  .ctas{display:flex;gap:14px;align-items:center}
+  .primary{background:#1d4ed8;color:#fff;font-weight:700;font-size:16px;padding:14px 22px;border-radius:10px}
+  .secondary{border:1px solid #cbd5e1;color:#0f172a;font-weight:600;font-size:16px;padding:13px 20px;border-radius:10px;display:flex;align-items:center;gap:8px}
+  .badges{display:flex;gap:10px;margin-top:26px;flex-wrap:wrap}
+  .badge{font-size:12.5px;font-weight:700;padding:6px 10px;border-radius:999px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+  .badge.alt{background:#fef3c7;color:#92400e;border-color:#fde68a}
+  .badge.red{background:#fee2e2;color:#b91c1c;border-color:#fecaca}
+  .shot{border-radius:16px;border:1px solid #e2e8f0;box-shadow:0 30px 60px -20px rgba(15,23,42,.35);overflow:hidden;background:#f8fafc}
+  .shot svg{display:block;width:100%;height:auto}
+  .logos{padding:10px 48px 30px}
+  .logos p{text-align:center;font-size:13px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:#64748b;margin-bottom:16px}
+  .cloud{display:grid;grid-template-columns:repeat(8,1fr);gap:14px;align-items:center}
+  .cloud svg{height:34px;width:100%}
+  .features{padding:60px 48px;display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+  .features div{border:1px solid #e2e8f0;border-radius:14px;padding:24px;line-height:1.5;color:#475569}
+  .features h3{color:#0f172a;margin-bottom:8px}
+  @media (max-width:800px){
+    header{padding:12px 16px}
+    nav{display:none}
+    .actions .login{display:none}
+    .hero{grid-template-columns:1fr;padding:28px 16px 16px;gap:24px}
+    h1{font-size:34px}
+    .sub{font-size:16px}
+    .ctas{flex-wrap:wrap}
+    .logos{padding:10px 16px}
+    .cloud{grid-template-columns:repeat(4,1fr)}
+    .features{grid-template-columns:1fr;padding:30px 16px}
+  }
+</style>
+</head>
+<body>
+<div class="announce">New: automatic payment reminders in 14 languages <a href="#new">See what's new</a></div>
+<header>
+  <a class="logo" href="/" aria-label="Ledgerly home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#1d4ed8"/><path d="M9 8v16h14" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round"/><path d="M14 18l4-5 4 3" stroke="#fbbf24" stroke-width="3" fill="none" stroke-linecap="round"/></svg>
+    Ledgerly
+  </a>
+  <nav aria-label="Main">
+    <ul><li><a href="#product">Product</a></li><li><a href="#solutions">Solutions</a></li><li><a href="#integrations">Integrations</a></li><li><a href="#pricing">Pricing</a></li><li><a href="#customers">Customers</a></li><li><a href="#resources">Resources</a></li><li><a href="#partners">Partners</a></li><li><a href="#company">Company</a></li></ul>
+  </nav>
+  <div class="actions"><a class="login" href="#login">Log in</a><a class="demo" href="#demo">Book a demo</a></div>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <h1>Invoices that chase themselves.</h1>
+      <p class="sub">Ledgerly sends invoices, follows up on late payments and reconciles with your bank, so your team gets paid 18 days faster on average. Plans from $29 per month.</p>
+      <div class="ctas">
+        <a class="primary" href="#trial">Start free trial</a>
+        <a class="secondary" href="#video"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="#0f172a"/><path d="M6 4.5l5 3.5-5 3.5z" fill="#fff"/></svg>Watch the 2-min video</a>
+      </div>
+      <div class="badges">
+        <span class="badge">SOC 2 Type II</span><span class="badge">GDPR ready</span><span class="badge alt">4.8 ★ rating from 900+ reviews</span><span class="badge red">#1 in AR automation</span>
+      </div>
+    </div>
+    <div class="shot" aria-label="Ledgerly dashboard">
+      <svg viewBox="0 0 640 420" aria-hidden="true">
+        <rect width="640" height="420" fill="#f8fafc"/>
+        <rect width="140" height="420" fill="#0f172a"/>
+        <g fill="#334155"><rect x="20" y="30" width="100" height="12" rx="6"/><rect x="20" y="64" width="80" height="10" rx="5"/><rect x="20" y="90" width="90" height="10" rx="5"/><rect x="20" y="116" width="70" height="10" rx="5"/></g>
+        <rect x="20" y="62" width="100" height="14" rx="7" fill="#1d4ed8"/>
+        <g font-family="system-ui,sans-serif">
+          <rect x="160" y="24" width="140" height="80" rx="10" fill="#fff" stroke="#e2e8f0"/><text x="176" y="52" font-size="12" fill="#64748b">Outstanding</text><text x="176" y="84" font-size="24" font-weight="700" fill="#0f172a">$48,210</text>
+          <rect x="316" y="24" width="140" height="80" rx="10" fill="#fff" stroke="#e2e8f0"/><text x="332" y="52" font-size="12" fill="#64748b">Paid this month</text><text x="332" y="84" font-size="24" font-weight="700" fill="#16a34a">$126,900</text>
+          <rect x="472" y="24" width="148" height="80" rx="10" fill="#fff" stroke="#e2e8f0"/><text x="488" y="52" font-size="12" fill="#64748b">Overdue</text><text x="488" y="84" font-size="24" font-weight="700" fill="#dc2626">7</text>
+        </g>
+        <rect x="160" y="120" width="460" height="150" rx="10" fill="#fff" stroke="#e2e8f0"/>
+        <polyline points="180,240 230,220 280,228 330,190 380,200 430,160 480,170 530,140 590,150" fill="none" stroke="#1d4ed8" stroke-width="4"/>
+        <polyline points="180,250 230,246 280,240 330,236 380,226 430,222 480,210 530,206 590,196" fill="none" stroke="#f59e0b" stroke-width="3" stroke-dasharray="6 6"/>
+        <rect x="160" y="286" width="460" height="116" rx="10" fill="#fff" stroke="#e2e8f0"/>
+        <g fill="#e2e8f0"><rect x="176" y="304" width="200" height="10" rx="5"/><rect x="176" y="334" width="240" height="10" rx="5"/><rect x="176" y="364" width="180" height="10" rx="5"/></g>
+        <g><rect x="530" y="300" width="70" height="20" rx="10" fill="#dcfce7"/><rect x="530" y="330" width="70" height="20" rx="10" fill="#fee2e2"/><rect x="530" y="360" width="70" height="20" rx="10" fill="#dcfce7"/></g>
+      </svg>
+    </div>
+  </section>
+  <section class="logos" aria-label="Customer logos">
+    <p>Trusted by 4,000+ finance teams</p>
+    <div class="cloud">
+      <svg viewBox="0 0 140 34" aria-label="Kestrel"><circle cx="16" cy="17" r="12" fill="#ef4444"/><text x="34" y="24" font-family="system-ui" font-weight="800" font-size="18" fill="#111827">Kestrel</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Brightloop"><rect x="4" y="6" width="22" height="22" rx="6" fill="#22c55e"/><text x="32" y="24" font-family="Georgia" font-weight="700" font-size="17" fill="#111827">Brightloop</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Oakfield"><path d="M4 28L16 4l12 24z" fill="#f59e0b"/><text x="34" y="24" font-family="system-ui" font-weight="700" font-size="18" fill="#111827">OAKFIELD</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Nimbus Labs"><circle cx="12" cy="17" r="9" fill="#3b82f6"/><circle cx="22" cy="17" r="9" fill="#a855f7"/><text x="36" y="24" font-family="system-ui" font-weight="700" font-size="16" fill="#111827">Nimbus Labs</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Fernway"><path d="M6 28C6 12 18 6 28 6 28 20 18 28 6 28z" fill="#10b981"/><text x="34" y="24" font-family="Georgia" font-style="italic" font-size="19" fill="#111827">Fernway</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Tidepool"><path d="M2 20q7-10 14 0t14 0" stroke="#06b6d4" stroke-width="5" fill="none"/><text x="36" y="24" font-family="system-ui" font-weight="800" font-size="17" fill="#111827">tidepool</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Quarry"><rect x="4" y="4" width="26" height="26" fill="#111827"/><text x="9" y="24" font-family="system-ui" font-weight="900" font-size="18" fill="#fde047">Q</text><text x="36" y="24" font-family="system-ui" font-weight="800" font-size="18" fill="#111827">Quarry</text></svg>
+      <svg viewBox="0 0 140 34" aria-label="Halcyon"><circle cx="16" cy="17" r="12" fill="none" stroke="#ec4899" stroke-width="5"/><text x="34" y="24" font-family="system-ui" font-weight="600" font-size="18" fill="#111827">Halcyon</text></svg>
+    </div>
+  </section>
+  <section class="features">
+    <div><h3>Smart reminders</h3>Polite, escalating follow-ups that stop the moment a payment lands.</div>
+    <div><h3>Bank reconciliation</h3>Matches payments to invoices automatically across 9,000 banks.</div>
+    <div><h3>Approvals</h3>Route large invoices to the right person before they go out.</div>
+  </section>
+</main>
+</body>
+</html>

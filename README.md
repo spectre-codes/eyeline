@@ -1,0 +1,247 @@
+# EYELINE
+
+**See your landing page through a stranger's eyes before you spend on ads.**
+
+EYELINE predicts where first-time visitors look in the first seconds on your page. It asks you to bet first, then shows the prediction. An agent proposes small CSS changes, checks them against guardrails, renders them on your live page and measures them again. You keep or kill each change and leave with a CSS patch, an A/B test plan and a hashed Decision Record.
+
+The attention model runs **in your browser**. The three demo runs work with **zero server calls**.
+
+---
+
+## Quick start
+
+```bash
+npm install
+npm run dev          # predev downloads + verifies the model files (≈ 63 MB, once)
+# open http://localhost:3000
+```
+
+| Command | What it does |
+|---|---|
+| `npm run dev` / `npm run build` | Both run `scripts/fetch-models.mjs` first: copies the ONNX Runtime WASM files to `public/ort/` and downloads the attention models to `public/models/` (SHA-256 pinned). |
+| `npm test` | 71 vitest tests (engine, guardrails, SSRF + egress guard, stats, record hashing, LLM gateway, agent loop, real-model determinism). |
+| `npm run typecheck` | `tsc --noEmit`, strict. |
+| `npm run precompute` | Rebuilds the 3 demo runs in `public/demo/{slug}/` from our own demo sites (needs a local Chromium; see below). |
+| `/dev/engine` | Engine self-check page: loads the model in the worker and compares browser vs Node metrics on a demo screenshot. |
+
+No API key is needed. Without one, the agent uses deterministic offline rules. To enable the LLM path, copy `.env.example` to `.env.local` and set `GROQ_API_KEY` (free tier).
+
+### Environment (all optional)
+
+| Variable | Used for |
+|---|---|
+| `GROQ_API_KEY` | LLM diagnose/reflect via Groq (free tier). |
+| `GROQ_MODELS` | Override the chain. Default: `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b`. |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | Second LLM fallback (Workers AI). Default model `@cf/openai/gpt-oss-120b`. |
+| `NEXT_PUBLIC_MODEL_BASE_URL` | Serve the ONNX files from somewhere else (e.g. a Hugging Face model repo, which sends CORS headers). Default `/models/`. |
+| `NEXT_PUBLIC_MODEL_PRECISION` | `int8` (default) or `fp16`. |
+| `EYELINE_SKIP_MODEL_FETCH=1` | Skip the model download in `predev`/`prebuild`. |
+| `CHROMIUM_PATH` | Local Chromium for `/api/capture` and `/api/render` outside Vercel. Auto-detected from `~/.cache/ms-playwright`. |
+
+To install a local Chromium for capture: `npx playwright-core install chromium`. On Vercel, `@sparticuz/chromium` is used.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser (no keys, no login)"]
+    UI["7-screen flow<br/>app/(ui), components/"]
+    W["Web Worker<br/>onnxruntime-web WASM<br/>Foveacast V3 1 s + 3 s"]
+    E["lib/engine<br/>metrics M1–M7 · scanpath · bet<br/>ops · guardrails · stats · record"]
+    A["lib/agent/run.ts<br/>diagnose → build → guard →<br/>render → perceive → reflect once"]
+    UI <--> A
+    A --> W
+    A --> E
+    UI --> E
+  end
+  subgraph Vercel["Vercel functions (Node, 60 s)"]
+    C["/api/capture<br/>Playwright + SSRF guard"]
+    R["/api/render<br/>load once, apply CSS,<br/>screenshot each variant"]
+    L["/api/llm<br/>Groq → Groq → Groq → CF →<br/>{fallback:'offline'}"]
+    H["/api/health"]
+  end
+  A -- "URL runs only" --> C
+  A -- "≤ 2 calls" --> R
+  A -- "≤ 2 calls" --> L
+  G0(["Gate 0: goal + CTA"]):::gate --> G1(["Gate 1: blind bet<br/>(model runs only after lock)"]):::gate --> G2(["Gate 2: keep/kill + reason<br/>(scores hidden until done)"]):::gate --> G3(["Gate 3: test plan + export"]):::gate
+  classDef gate fill:#f59e0b,color:#000,stroke:#000
+```
+
+**Human gates.** (0) The founder states the goal and confirms the CTA. (1) The founder clicks 3 first-look guesses *before* the model runs. The Decision Record stores `perceptionAt > bet.lockedAt` (`checkIntegrity`). (2) The founder keeps or kills each change with a written reason; scores stay hidden until then. (3) The founder decides whether to run the A/B test.
+
+**Budgets.** At most 2 LLM calls, 2 render calls and 90 s per run. Reflection happens once, only if no attention variant raised the CTA's attention share by ≥ 20 % relative. Copy changes (`headline_rewrite`) are checked by the copy guardrails only. They are **never scored by attention**, because a pixel model doesn't read meaning.
+
+### Repository layout and ownership
+
+| Path | Owner | Contents |
+|---|---|---|
+| `lib/contracts.ts` | Claude Code | Shared types. The §3 block is frozen; everything else is additive. |
+| `lib/engine/*` | Claude Code | Pure TS, deterministic, 0 tokens: `model`, `metrics`, `scanpath`, `bet`, `color`, `ops`, `guardrails`, `offlineRules`, `stats`, `record`, `perceive`, `imageElements`, `attention.worker`. |
+| `lib/agent/*` | Claude Code | `run.ts` (orchestrator), `clientDeps.ts` (browser wiring). |
+| `lib/hooks/*`, `lib/client/*`, `lib/run/*` | Claude Code | `useAttentionModel()`, typed API client, demo loaders, session/gate helpers. |
+| `lib/server/*`, `app/api/*` | Claude Code | SSRF guard, Playwright capture/render, LLM gateway, rate limiter. |
+| `app/(ui)/*`, `components/*` | Antigravity | The 7 screens. |
+| `public/demo-sites/*` | Claude Code | Our own fictional pages: **Brewly** (weak CTA, loud hero), **Ledgerly** (cluttered nav and logo cloud), **Pulse** (control). No third-party sites are bundled. |
+| `public/demo/*` | generated | Precomputed runs (`run.json`, screenshots, 8-bit PNG maps, variant shots). |
+
+---
+
+## For the UI (Antigravity): what to import
+
+Everything below is client-safe. Types come from `@/lib/contracts`.
+
+```ts
+// 1. Model (Web Worker; start the download on S1)
+import { useAttentionModel } from '@/lib/hooks/useAttentionModel';
+const { state, load, perceive } = useAttentionModel({ autoLoad: true });
+// state: {status:'idle'} | {status:'loading', fraction, loadedBytes, totalBytes, fromCache}
+//      | {status:'ready', modelVersion, threads} | {status:'error', code, message}
+const p = await perceive(shot, { durationS: 1, elements, ctaElId, mobileElements }); // Perception + ms + modelVersion
+
+// 2. Demo runs (zero server calls)
+import { DEMOS, loadDemoRun, demoPerception, replayDemoAgent } from '@/lib/client/demo';
+const run = await loadDemoRun('brewly');
+const p1 = await demoPerception(run, 'desktop', 1);            // hydrated Perception (Float32 map)
+await replayDemoAgent(run, (step, all) => setSteps(all));      // streams the recorded AgentSteps
+
+// 3. Live runs
+import { api } from '@/lib/client/api';                         // capture/render/llm/health, typed; errors are ApiError
+import { runAgent, hudFromSteps, topScoredVariant } from '@/lib/agent/run';
+import { browserAgentDeps } from '@/lib/agent/clientDeps';
+const out = await runAgent({ goal, capture, baseline, onStep }, browserAgentDeps(goal.source));
+
+// 4. Gates, bet, export
+import { newSession, lockBet, perceiveAfterLock, revealBet, reasonQuality, abPlanFor, buildExport, agentVsHuman } from '@/lib/run/session';
+import { heatmapRGBA } from '@/lib/engine/perceive';             // RGBA overlay for a <canvas> (mapW × mapH)
+import { topRegionMask, explainBet } from '@/lib/engine/bet';
+import { sampleSize } from '@/lib/engine/stats';                 // S7 A/B plan
+import { detectBlocks, elementFromBox, paletteFromImage } from '@/lib/engine/imageElements'; // upload flow
+```
+
+Notes for the screens:
+- **Integrity:** call the model through `perceiveAfterLock(session, () => perceive(...))`. It throws if the bet isn't locked.
+- **Uploads:** decode the image to a canvas. Use `detectBlocks()` to propose boxes, then let the user draw or confirm the CTA with `elementFromBox()`. Upload runs have no `/api/render`. The agent returns a CSS patch and a `render.skip` step explaining why.
+- **Errors:** every API error is `{error_code, message}`. `blocked_by_site` means: offer the screenshot upload. Never retry around a bot check.
+- **Text equivalent of the heatmap:** `perception.elShares` (share, density rank) per element.
+
+---
+
+## How the numbers are made
+
+- **Attention model:** Foveacast V3 = MSI-Net fine-tuned on the UEyes UI eye-tracking dataset. There is one ONNX file per viewing duration (1 s "first glance", 3 s). We ship the **INT8** export, 31.7 MB per file.
+  - Foveacast's release notes report test-split CC 0.587 (1 s) and 0.706 (3 s), the same as fp32 within 0.001. This is the author's measurement, not ours.
+  - Input is 320×240 RGB (0–255), with an aspect-preserving letterbox (pad value 126), ported from Foveacast's source. We crop the letterbox from the output and resample to the first screen, so the map sums to 1.
+  - `modelVersion = file@sha256:<16 hex>`.
+- **Determinism:** the same image gives byte-identical maps across two sessions (tested).
+- **Element shares:** each pixel belongs to the smallest box that contains it (no double counting). density = share ÷ √area, ranked.
+- **Metrics:**
+  - M1 CTA share
+  - M2 CTA rank
+  - M3 headline share
+  - M4 leak share (nav, logos, hero media, social proof, secondary CTAs, other)
+  - M5 CTA contrast (WCAG AA: 4.5:1, or 3:1 for large text)
+  - M6 mobile tap target ≥ 24×24 px (WCAG 2.2 2.5.8)
+  - M7 elements above the fold
+  - First screen only.
+- **Scanpath:** Gaussian blur, then winner-take-all, then inhibition of return (σ 60 px desktop, 40 px mobile), 5 fixations. The UI labels it "approximate first-look order".
+- **Offline rules:** "attention lift" = CTA share ÷ CTA area fraction.
+  - Weak CTA (lift < 0.75 or rank > 5) → `cta_emphasis` + `whitespace_isolation`.
+  - Leak > 25 % → `hero_media_dampen` + `declutter_above_fold`.
+  - M5 fail → `contrast_boost`.
+  - The thresholds were calibrated on the model's real output for our demo pages.
+- **Guardrails** (before render):
+  - AA contrast on changed text.
+  - Every new colour within ΔE2000 ≤ 12 of the page palette.
+  - Dark-pattern regex and an ALL-CAPS check.
+  - Grounding: numbers, prices, certifications and proper nouns in new copy must appear in the page text.
+  - Headlines ≤ 12 words.
+
+  After render, the CTA must stay in the viewport and must not overlap the headline.
+- **A/B plan:** two-proportion sample size (α 0.05, power 0.8). p₁ = 3 %, MDE 20 % gives 13,914 per arm. An independent arcsine-method calculation gives 13,886 (within 1 %; tested).
+- **Decision Record:** canonical JSON (sorted keys), then SHA-256 via `crypto.subtle`. `verifyRecord()` re-hashes it.
+
+### Measured in this build (dev laptop, Chromium 159 headless)
+
+| What | Result |
+|---|---|
+| Model inference in the browser worker (1 thread) | 999 ms (1 s model), 903 ms (3 s model) per map |
+| Browser vs Node on the same Brewly screenshot | M1 0.17 % vs 0.16 %, M3 20.25 % vs 19.93 %, M4 40.47 % vs 41.26 %. Ranks, contrast and tap target identical. The small gap comes from JPEG decoding in canvas vs jpeg-js. |
+| `/api/capture` | example.com 3.7 s; linear.app 10–12 s; notion.com 14.6–15 s (desktop + mobile, end to end; the egress guard adds no measurable time) |
+| `/api/render`, 2 variants on example.com | 2.6 s |
+| Demo agent runs, offline rules | Brewly 3.9 s, Ledgerly 7.8 s (with reflection), Pulse 2.7 s; 0 LLM calls, 0 tokens, 1–2 render calls |
+| Model-predicted CTA attention change of the best variant (offline rules) | Brewly +87 % (`cta_emphasis` + whitespace; v3 `contrast_boost` rejected for palette drift ΔE 24.7). Ledgerly +36 % after one reflection round. Pulse +41 %. These are **model predictions, not conversions.** |
+
+LLM-mode token counts are recorded per call from Groq's `usage` field and shown in the agent log/HUD. This build was tested without a Groq key, so no LLM token figures are claimed here.
+
+---
+
+## AI Disclosure
+
+| Tool / model | Provider | Role | Plan | Per run |
+|---|---|---|---|---|
+| Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
+| `openai/gpt-oss-120b` | Groq | diagnose + reflect | free tier | ≤ 2 calls |
+| `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | Groq | fallbacks | free tier | only on rate limit or error |
+| Workers AI (optional) | Cloudflare | last LLM fallback | free plan | only if configured and Groq fails |
+| Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
+| Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
+
+**Build-time AI (declared):** Claude (Anthropic: chat for planning; Claude Code for the engine, agent, API and tests), Antigravity (Google: the UI), Gemini (Google: ideation and research). No paid AI is used at runtime.
+
+### Attribution
+- **Foveacast** by K. Hawkins, MIT licence.
+- **MSI-Net**: A. Kroner, M. Senden, K. Driessens, R. Goebel, "Contextual encoder–decoder network for visual saliency prediction", *Neural Networks* 129 (2020). MIT licence.
+- **UEyes**: Y. Jiang, L. A. Leiva, H. Rezazadegan Tavakoli, P. R. B. Houssel, J. Kylmälä, A. Oulasvirta, "UEyes: Understanding Visual Saliency across User Interface Types", CHI 2023. Dataset licensed **CC BY 4.0**. The fine-tuned weights are derived from it.
+- **ONNX Runtime Web** (MIT), **Playwright** (Apache-2.0), **@sparticuz/chromium** (MIT).
+
+---
+
+## Safety
+
+- **SSRF guard on every route and every browser connection:**
+  - The submitted URL (`lib/server/ssrf.ts`): https only (http is upgraded); default port only; no credentials in URLs. DNS is resolved, and loopback, RFC 1918, link-local (incl. 169.254.169.254), CGNAT, multicast, `::1`, `fc00::/7`, `fe80::/10`, v4-mapped and NAT64 addresses are blocked.
+  - **Egress guard** (`lib/server/egress.ts`): Chromium is forced through an in-process proxy, loopback included. Every connection is checked at the network layer, including redirect hops, sub-resources and workers. Ports are limited to 80/443. Each host is resolved once, every address must be public, and the proxy connects to that checked IP, so DNS rebinding can't slip in.
+  - This layer is needed because Playwright route handlers never see redirect hops (we verified this). A route interceptor still checks first requests and blocks media.
+  - The verification test: a page 302-redirecting to a loopback "secret" server got 403 from the guard, and the secret server recorded zero hits.
+  - ≤ 5 redirects per navigation; 8 MB per document.
+- **Bot challenges are never bypassed.** A 403/429 or a challenge page returns `blocked_by_site`, and the UI offers screenshot upload.
+- Variant CSS that loads anything (`@import`, `url(`, `javascript:`) is refused.
+- Best-effort per-IP rate limits:
+  - capture 8/h
+  - render 16/h
+  - LLM 16/h (it falls back to offline rules instead of failing)
+- Every error is `{error_code, message}`. No secrets are in the repo (`.env.example` only). Uploaded screenshots never leave the browser.
+
+## Limitations
+
+- The model predicts bottom-up visual attention in the first seconds. It does not predict intent, comprehension or conversion. A higher CTA share is a hypothesis to A/B test, not a result.
+- Only the first screen is analysed. The fixation order is an approximation.
+- Absolute CTA shares on real pages are small (often < 1 %), because the model spreads attention over headlines, faces and imagery. Changes are therefore reported relative to the original. The variant ranking uses the unrounded share (`deltas.M1_rel`).
+- Weaker on dense dashboards, heavy animation and non-Latin scripts. The eye-tracking data comes from a limited participant pool, and attention can differ by culture, device and reading direction.
+- **Element detection** is heuristic:
+  - Live pages use a DOM pass: headline, CTA ranking, nav, logo, hero media, social proof, badges.
+  - Uploads use a block detector; the user confirms the CTA.
+  - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
+- Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
+- The Vercel deployment and the Cloudflare free-plan model availability were not verified in this build. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
+
+## Tests
+
+```bash
+npm test
+```
+
+The suite covers:
+- WCAG contrast (#000/#fff = 21; #777/#fff ≈ 4.48 fails AA) and CIEDE2000 on the first 5 Sharma 2005 pairs (±1e-3).
+- Element shares never sum above 1; a single box gets share 1.
+- A 3-blob scanpath in height order.
+- Bet hits.
+- Guardrails: dark patterns and ungrounded "SOC 2" copy are rejected.
+- SSRF blocks 127.0.0.1, 10.0.0.5, 169.254.169.254, [::1], CGNAT, IPv6 private, v4-mapped and a hostname that resolves privately. The egress proxy refuses the same targets (plus odd ports) for CONNECT and plain-http requests.
+- Sample size within 1 % of a reference.
+- Stable SHA-256 hashes.
+- LLM gateway: 429 fallthrough, reasoning parameters, zod validation, offline fallback.
+- Agent budgets and reflection; upload mode; copy variants are never scored.
+- **The real INT8 model is deterministic across two sessions.**

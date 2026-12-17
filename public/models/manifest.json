@@ -1,0 +1,16 @@
+{
+  "precision": "int8",
+  "source": "https://github.com/khawkins98/foveacast-training/releases/download/v0.2.0",
+  "files": {
+    "1s": {
+      "file": "foveacast-v3-1s-int8.onnx",
+      "sha256": "3d94ce75c9500b61924193a03a098fa1fa704f39fbbf2ea7083ecc00796fab2b",
+      "bytes": 31743104
+    },
+    "3s": {
+      "file": "foveacast-v3-3s-int8.onnx",
+      "sha256": "e02e3071af18e11dbfab8b633dfc601d53662d0d2884d827ab03a8e363707d68",
+      "bytes": 31743104
+    }
+  }
+}

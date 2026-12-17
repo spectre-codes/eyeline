@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+*.log
+# env files: only the template is committed
+.env*
+!.env.example
+.vercel
+# model weights are fetched at build time (scripts/fetch-models.mjs), never committed
+public/models/*.onnx
+# ORT wasm runtime is copied from node_modules at build time
+public/ort/
+coverage/
+.DS_Store
