@@ -113,3 +113,28 @@ describe('sanitizeHypotheses (client-side re-validation)', () => {
     expect(dropped.length).toBe(3);
   });
 });
+
+describe('plain-language output', () => {
+  it('the prompt describes the field in plain words and forbids identifiers in prose', () => {
+    for (const kind of ['diagnose', 'reflect'] as const) {
+      const sys = systemPrompt(kind);
+      expect(sys).toMatch(/Input field ctaFairShare is the CTA's fair share/);
+      expect(sys).toMatch(/Never put field names or ids in prose: no camelCase or snake_case words/);
+      expect(sys).not.toMatch(/\bfairShare =/);
+    }
+  });
+  it('post-validates: a leaked field name is replaced and the fix is logged', async () => {
+    const leaky = {
+      hypotheses: [
+        { claim: 'CTA gets only 0.14% attention (fairShare 0.21) while M4 is 41%', evidenceMetricIds: ['M1'], ops: [{ opId: 'cta_emphasis', targetElId: 'cta' }], kind: 'attention' },
+        { claim: 'Headline could be clearer', evidenceMetricIds: ['M3'], ops: [{ opId: 'headline_rewrite', targetElId: 'h', params: { to: 'Coffee every 2 weeks, ctaFairShare' } }], kind: 'copy' },
+      ],
+      headlineCandidates: ['Coffee every 2 weeks'],
+    };
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'k' }, (async () => reply(leaky)) as unknown as typeof fetch);
+    if (!('hypotheses' in r)) throw new Error('expected hypotheses');
+    expect(r.hypotheses[0].claim).toBe('CTA gets only 0.14% attention (fair share 0.21) while attention leak is 41%');
+    expect(r.hypotheses[1].ops[0].params?.to).toBe('Coffee every 2 weeks, fair share');
+    expect(r.steps[0].summary).toMatch(/plain-language fix: fairShare → fair share, M4 → attention leak, ctaFairShare → fair share/);
+  });
+});

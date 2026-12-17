@@ -93,13 +93,18 @@ describe('ops + offline rules', () => {
 });
 
 describe('guardrail rows carry the measured values', () => {
-  it('contrast: floored ratio and the AA limit; the number never contradicts the verdict', () => {
+  it('contrast: rounded ratio and the AA limit; the number never contradicts the verdict', () => {
     // #767676 on white = 4.54:1 (passes AA); #777777 on white = 4.48:1 (fails)
     const pass = checkStyle([{ elId: 'cta', label: "'Start'", color: '#767676', bg: '#ffffff', fontPx: 16, newColors: [] }], []);
     expect(pass.checks[0]).toMatchObject({ check: 'contrast', value: 4.54, limit: 4.5, result: 'pass', detail: '#767676 on #ffffff at 16px' });
     const fail = checkStyle([{ elId: 'cta', label: "'Start'", color: '#777777', bg: '#ffffff', fontPx: 16, newColors: [] }], []);
-    expect(fail.checks[0]).toMatchObject({ check: 'contrast', value: 4.47, limit: 4.5, result: 'fail' });
+    // 4.478: 2 dp rounds to 4.48 (still < 4.5, kept); 1 dp would round to 4.5, so it is floored to 4.4
+    expect(fail.checks[0]).toMatchObject({ check: 'contrast', value: 4.48, limit: 4.5, result: 'fail' });
     expect(fail.reasons[0]).toBe("contrast 4.4 < 4.5 on 'Start'");
+    // ordinary failures round normally, matching the M5 metric (2.29:1 → "2.3")
+    const low = checkStyle([{ elId: 'cta', label: "'Start'", color: '#e0a080', bg: '#fbf6ef', fontPx: 16, newColors: [] }], []);
+    expect(low.checks[0]).toMatchObject({ value: 2.05, result: 'fail' });
+    expect(low.reasons[0]).toBe("contrast 2.1 < 4.5 on 'Start'");
   });
   it('palette: ΔE to the nearest brand colour (rounded up), n/a for black/white or no palette', () => {
     const r = checkStyle([{ elId: 'cta', label: "'Start'", color: '#000000', bg: '#ffffff', fontPx: 16, newColors: ['#1f3a5f', '#ff00ff', '#000000'] }], ['#1f3a5f', '#ffffff']);

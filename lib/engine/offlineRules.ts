@@ -4,6 +4,7 @@
 //   M5 fail          → contrast_boost on the CTA
 import { METRIC, type El, type Hypothesis, type Op, type OpId, type Perception } from '../contracts';
 import { metricValue } from './metrics';
+import { declutterBlock } from './guardrails';
 
 // Calibrated on the bundled demo pages (desktop, 1 s): the model is coarse (240×320 input) and
 // top-left biased, so absolute CTA shares are small even for good buttons. "Lift" compares the CTA's
@@ -26,8 +27,6 @@ export function attentionLift(share:number, bbox:El['bbox'], screenW:number, scr
   return frac > 0 ? share / frac : 0;
 }
 
-/** Roles that may be hidden by declutter: secondary nav, logo clouds, badges (never the main nav, logo or CTA). */
-const DECLUTTER_ROLES = new Set(['social_proof', 'other', 'cta_secondary', 'nav']);
 
 export type DiagnoseInput = {
   perception:Pick<Perception, 'elShares'|'metrics'>;
@@ -44,19 +43,11 @@ const fmt = (v:number|undefined, unit = '%') => (v === undefined ? 'n/a' : `${v}
 
 function declutterTargets(input:DiagnoseInput, exclude:Set<string>): El[] {
   const byId = new Map(input.elements.map((e) => [e.id, e]));
-  const navs = input.elements.filter((e) => e.role === 'nav').sort((a, b) => b.bbox[2] * b.bbox[3] - a.bbox[2] * a.bbox[3]);
-  const mainNav = navs[0]?.id;
+  // same policy the guardrail enforces on every variant (secondary elements only, never the CTA)
   return input.perception.elShares
     .filter((s) => s.id !== input.ctaElId && !exclude.has(s.id))
     .map((s) => ({ s, e: byId.get(s.id) }))
-    .filter((x):x is { s:typeof x.s; e:El } => !!x.e && DECLUTTER_ROLES.has(x.e.role) && x.e.id !== mainNav)
-    // never hide something containing the CTA
-    .filter(({ e }) => {
-      const cta = byId.get(input.ctaElId);
-      if (!cta) return true;
-      const [x, y, w, h] = e.bbox, [cx, cy, cw, ch] = cta.bbox;
-      return !(cx >= x && cy >= y && cx + cw <= x + w && cy + ch <= y + h);
-    })
+    .filter((x):x is { s:typeof x.s; e:El } => !!x.e && declutterBlock(x.e, input.elements, input.ctaElId) === null)
     .sort((a, b) => b.s.share - a.s.share)
     .map((x) => x.e);
 }

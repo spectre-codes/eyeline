@@ -71,7 +71,7 @@ flowchart LR
 
 **Human gates.** (0) The founder states the goal and confirms the CTA. (1) The founder clicks 3 first-look guesses *before* the model runs. The Decision Record stores `perceptionAt > bet.lockedAt` (`checkIntegrity`). (2) The founder keeps or kills each change with a written reason; scores stay hidden until then. (3) The founder decides whether to run the A/B test.
 
-**Budgets.** At most 2 LLM calls, 2 render calls and 90 s per run. Reflection happens once, only if no attention variant raised the CTA's attention share by ≥ 20 % relative. Copy changes (`headline_rewrite`) are checked by the copy guardrails only. They are **never scored by attention**, because a pixel model doesn't read meaning.
+**Budgets.** At most 2 LLM calls, 2 render calls and 90 s per run. Reflection happens once, only if no variant met the stop rule (fair share ≥ 1.0, or ≥ +20 % relative with ≥ +0.15 fair share). If the budget ends without meeting it, `stopReason` says so with the best variant's real numbers and "Weak evidence — consider not shipping". `stopReasonBlind` is the same sentence without scores, for screens before the review. Copy changes (`headline_rewrite`) are checked by the copy guardrails only. They are **never scored by attention**, because a pixel model doesn't read meaning.
 
 ### Repository layout and ownership
 
@@ -167,6 +167,7 @@ Notes for the screens:
   - Dark-pattern regex and an ALL-CAPS check.
   - Grounding: numbers, prices, certifications and proper nouns in new copy must appear in the page text.
   - Headlines ≤ 12 words.
+  - Declutter may hide only secondary elements: social proof, badges, secondary CTAs, a secondary nav or minor elements. It may never hide the headline, the goal CTA, the logo, the main nav, or a block containing the CTA. The offline rules and the LLM are held to the same policy.
 
   After render, the CTA must stay in the viewport and must not overlap the headline.
 - **A/B plan:** two-proportion sample size (α 0.05, power 0.8). p₁ = 3 %, MDE 20 % gives 13,914 per arm. An independent arcsine-method calculation gives 13,886 (within 1 %; tested).
@@ -189,11 +190,11 @@ Notes for the screens:
 
 | Demo (`run.json`) | Model(s) | LLM calls | Tokens (prompt / completion) | LLM latency | Rounds | Best variant (model prediction) |
 |---|---|---|---|---|---|---|
-| Brewly | gpt-oss-120b | 1 | 1,223 / 379 | 1.7 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale` + whitespace: +206 %, fair share 0.21 → 0.48 |
-| Ledgerly | gpt-oss-120b | 2 | 3,559 / 877 | 3.0 s | 2 (reflected) | v4 whitespace + `cta_scale`: +36 %, fair share 0.41 → 0.47 |
-| Pulse | gpt-oss-120b | 1 | 1,128 / 416 | 2.5 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale`: +63 %, fair share 0.91 → 1.16 |
+| Brewly | gpt-oss-120b | 2 | 2,931 / 1,050 | 3.7 s | 2 (budget; stop rule not met) | v1 `cta_scale` + `contrast_boost` + whitespace: +48 %, fair share 0.21 → 0.24 |
+| Ledgerly | gpt-oss-120b | 2 | 3,621 / 774 | 3.1 s | 2 (budget; stop rule not met) | v3 `cta_scale`: +29 %, fair share 0.41 → 0.44 |
+| Pulse | gpt-oss-120b | 1 | 1,205 / 515 | 1.8 s | 1 (stop rule met) | v1 `cta_emphasis` + whitespace: +36 %, fair share 0.91 → 1.26 |
 
-The offline-rules recording of each page is in `run-offline.json` (0 tokens). **No variant was rejected by a guardrail in any of the six recorded runs.** Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
+The offline-rules recording of each page is in `run-offline.json` (0 tokens). **One variant was rejected across the six recordings:** in the LLM run, Pulse v2 tried to hide the page's main navigation, and the declutter guardrail blocked it. (In an earlier recording the LLM tried to hide Pulse's headline. That variant "won" with fair share 2.9 only because the headline was gone, and it is the reason this guardrail exists.) Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, declutter target, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
 
 Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-17): all three models returned valid JSON with `finish_reason: stop`.
 
@@ -210,7 +211,7 @@ Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-1
 | Tool / model | Provider | Role | Plan | Per run |
 |---|---|---|---|---|
 | Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
-| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,544–4,436 tokens per run. |
+| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,720–4,395 tokens per run. |
 | Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
 | Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
 

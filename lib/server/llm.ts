@@ -17,6 +17,7 @@ import {
   METRIC_IDS, OP_IDS, OP_LABELS,
   type AgentStep, type DiagnosePayload, type Hypothesis, type LlmFallback, type LlmKind, type LlmOk, type OpId,
 } from '../contracts';
+import { plainProse } from '../agent/plainProse';
 
 export const DEFAULT_GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 export const PROVIDER_TIMEOUT_MS = 20_000;
@@ -62,7 +63,7 @@ const OP_DOC = (OP_IDS as OpId[]).map((o) => `- ${o}: ${OP_LABELS[o]}${o === 'he
 export function systemPrompt(kind:LlmKind): string {
   return [
     'You are EYELINE, a careful landing-page attention analyst. A pixel-level attention model (trained on real eye-tracking of user interfaces) measured where first-time visitors look in the first second. Turn the measurements into testable hypotheses.',
-    'Metrics: M1 CTA share of attention (%), M2 CTA rank by attention density, M3 headline share (%), M4 attention leak to nav/logos/hero media/other (%), M5 CTA text contrast (:1, pass = WCAG AA), M6 mobile tap target (px), M7 elements above the fold. fairShare = CTA share ÷ CTA area share (1.0 = the attention its size alone earns). Element share is %.',
+    'Metrics: M1 CTA share of attention (%), M2 CTA rank by attention density, M3 headline share (%), M4 attention leak to nav/logos/hero media/other (%), M5 CTA text contrast (:1, pass = WCAG AA), M6 mobile tap target (px), M7 elements above the fold. Input field ctaFairShare is the CTA\'s fair share: its attention share ÷ its share of the screen area (1.0 = the attention its size alone earns). Element share is %.',
     'Rules:',
     '- Return ONLY a JSON object: {"hypotheses":[{"claim":string,"evidenceMetricIds":string[],"ops":[{"opId":string,"targetElId":string,"params"?:object}],"kind":"attention"|"copy"}],"headlineCandidates":string[]}',
     `- At most 3 hypotheses, each with 1 to 3 ops. evidenceMetricIds from: ${METRIC_IDS.join(', ')}.`,
@@ -71,9 +72,10 @@ export function systemPrompt(kind:LlmKind): string {
     '- kind "attention" hypotheses use only attention ops. kind "copy" hypotheses use only headline_rewrite.',
     '- Copy: at most 12 words; only facts, numbers and names from the page text; no urgency or scarcity ("hurry", "limited time", "only N left", "act now", "last chance"); no ALL CAPS.',
     '- Claims cite the measured numbers, briefly. Never promise conversion lifts: attention is not conversion.',
+    '- Write claims and headlines in plain English for a founder. Never put field names or ids in prose: no camelCase or snake_case words, no metric ids, no element or op ids. Write "fair share", not ctaFairShare or fairShareAfter; "CTA attention share", not M1.',
     '- headlineCandidates: up to 3 clearer headlines following the copy rules (may be empty).',
     kind === 'reflect'
-      ? '- REFLECTION round: "tried" lists what was tested with deltas (variant minus original; fairShareAfter = the variant\'s CTA fair share). None reached fair share 1.0 or gained +0.15 fair share with +20% relative. Propose DIFFERENT ops or targets that address why.'
+      ? '- REFLECTION round: "tried" lists what was tested with deltas (variant minus original; input field fairShareAfter = the variant\'s CTA fair share). None reached fair share 1.0 or gained +0.15 fair share with +20% relative. Propose DIFFERENT ops or targets that address why.'
       : '- Prioritise the goal: the founder wants visitors to take the stated action via the CTA element.',
   ].join('\n');
 }
@@ -204,9 +206,18 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
     // drop unknown op ids / metric ids here too (logged as steps); the client re-validates targets
     const unknownOps = hypotheses.flatMap((h) => h.ops.filter((o) => !(OP_IDS as string[]).includes(o.opId)).map((o) => o.opId));
     const unknownMetrics = hypotheses.flatMap((h) => h.evidenceMetricIds.filter((m) => !(METRIC_IDS as readonly string[]).includes(m)));
+    // safety net: field names / ids that leaked into founder-facing prose become plain words
+    const proseCtx = { elements: payload.elements, pageText: payload.pageText };
+    const fixes:string[] = [];
+    const plain = (t:string) => { const f = plainProse(t, proseCtx); fixes.push(...f.replaced); return f.text; };
+    for (const h of hypotheses) {
+      h.claim = plain(h.claim);
+      for (const o of h.ops) if (o.opId === 'headline_rewrite' && typeof o.params?.to === 'string') o.params = { ...o.params, to: plain(o.params.to) };
+    }
+    const headlineCandidates = (parsed.data.headlineCandidates ?? []).slice(0, 3).map(plain);
     steps.push({
       tool: `llm.${kind}`,
-      summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${model}${steps.length ? ' (after fallback)' : ''}`,
+      summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${model}${steps.length ? ' (after fallback)' : ''}${fixes.length ? `; plain-language fix: ${[...new Set(fixes)].slice(0, 4).join(', ')}` : ''}`,
       ms,
       model,
       tokensIn: r.tokensIn,
@@ -218,7 +229,7 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
     const clean = hypotheses
       .map((h) => ({ ...h, ops: h.ops.filter((o) => (OP_IDS as string[]).includes(o.opId)), evidenceMetricIds: h.evidenceMetricIds.filter((m) => (METRIC_IDS as readonly string[]).includes(m)) }))
       .filter((h) => h.ops.length && h.evidenceMetricIds.length);
-    return { hypotheses: clean, headlineCandidates: (parsed.data.headlineCandidates ?? []).slice(0, 3), steps };
+    return { hypotheses: clean, headlineCandidates, steps };
   }
   const limited = steps.some((s) => /rate-limited/.test(s.summary));
   return { fallback: 'offline', reason: limited ? 'LLM rate-limited' : lastReason || 'all models failed', steps };

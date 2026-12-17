@@ -4,7 +4,7 @@
 // does not overlap the headline).
 // Every check records a GuardCheck row with its measured value (pass, fail or n/a), and the
 // rejection reasons are written from the failed rows, so the reasons and the numbers can't disagree.
-import type { GuardCheck, Variant, VariantWithChecks } from '../contracts';
+import type { El, GuardCheck, Role, Variant, VariantWithChecks } from '../contracts';
 import { aaThreshold, contrastRatio, nearestPaletteDistance, parseColor, toHex, type RGB } from './color';
 import type { StyleChange } from './ops';
 
@@ -14,11 +14,61 @@ export const DARK_PATTERN_RE = /only \d+ left|hurry|last chance|ends (today|toni
 
 export type GuardResult = { ok:boolean; reasons:string[]; checks:GuardCheck[] };
 
-// Rounded so the shown number can never contradict the verdict: a ratio of 4.496 shows 4.49 (fail
-// vs 4.5), never "4.50 < 4.5"; a ΔE of 12.04 shows 12.1 (fail vs 12), never "12.0 > 12".
-// (`+ 0` turns -0 into 0)
+/**
+ * (f) Roles declutter_above_fold may hide: social proof / logo clouds, badges and other minor
+ * elements, secondary CTAs and a secondary nav. Never the headline, subheadline, goal CTA, logo,
+ * price, form, hero or body text, never the main nav, never a block that contains the goal CTA.
+ * The offline rules choose targets with the same function; the LLM's choices are checked here.
+ */
+export const DECLUTTER_ROLES:ReadonlySet<Role> = new Set<Role>(['social_proof', 'other', 'cta_secondary', 'nav']);
+const ROLE_NAME:Partial<Record<Role, string>> = { cta_primary: 'main CTA', hero_media: 'hero image', body_text: 'body text' };
+const roleName = (r:Role) => ROLE_NAME[r] ?? r.replace(/_/g, ' ');
+
+/** null when `target` may be hidden; otherwise what it would hide ("the headline", "the goal CTA", …). */
+export function declutterBlock(target:El|undefined, elements:El[], ctaElId:string): string|null {
+  if (!target) return 'an unknown element';
+  if (target.id === ctaElId) return 'the goal CTA';
+  if (!DECLUTTER_ROLES.has(target.role)) return `the ${roleName(target.role)}`;
+  if (target.role === 'nav') {
+    const mainNav = elements.filter((e) => e.role === 'nav').sort((a, b) => b.bbox[2] * b.bbox[3] - a.bbox[2] * a.bbox[3])[0];
+    if (mainNav?.id === target.id) return 'the main navigation';
+  }
+  const cta = elements.find((e) => e.id === ctaElId);
+  if (cta) {
+    const [x, y, w, h] = target.bbox, [cx, cy, cw, ch] = cta.bbox;
+    if (cx >= x && cy >= y && cx + cw <= x + w && cy + ch <= y + h) return 'a block that contains the goal CTA';
+  }
+  return null;
+}
+
+export function checkDeclutter(v:Pick<Variant, 'ops'>, elements:El[], ctaElId:string): GuardResult {
+  const reasons:string[] = [];
+  const checks:GuardCheck[] = [];
+  for (const o of v.ops.filter((op) => op.opId === 'declutter_above_fold')) {
+    const el = elements.find((e) => e.id === o.targetElId);
+    const text = el?.text?.trim() ? ` "${el.text.trim().slice(0, 40)}"` : '';
+    const blocked = declutterBlock(el, elements, ctaElId);
+    checks.push({
+      check: 'declutter_target', target: el ? `${roleName(el.role)}${text}` : o.targetElId, value: null, limit: null,
+      result: blocked ? 'fail' : 'pass',
+      detail: blocked ? `would hide ${blocked}: only social proof, badges, secondary CTAs, a secondary nav or minor elements may be hidden` : 'secondary element: may be hidden',
+    });
+    if (blocked) reasons.push(`declutter would hide ${blocked}${text} (protected element)`);
+  }
+  if (!checks.length) checks.push({ check: 'declutter_target', target: 'no element hidden', value: null, limit: null, result: 'n/a' });
+  return verdict(checks, reasons);
+}
+
+// Shown numbers use normal rounding (2.29:1 shows 2.3, like the M5 metric), except where rounding
+// would contradict the verdict: a failing 4.496 shows 4.4 / 4.49, never "4.50 < 4.5"; a failing
+// ΔE of 12.04 shows 12.1, never "12.0 > 12". (`+ 0` turns -0 into 0.)
+const roundTo = (v:number, dp:number) => Math.round(v * 10 ** dp) / 10 ** dp + 0;
 const floorTo = (v:number, dp:number) => Math.floor(v * 10 ** dp + 1e-9) / 10 ** dp + 0;
 const ceilTo = (v:number, dp:number) => Math.ceil(v * 10 ** dp - 1e-9) / 10 ** dp + 0;
+/** `v` must be ≥ `min` to pass */
+const shownMin = (v:number, min:number, dp:number) => (v < min && roundTo(v, dp) >= min ? floorTo(v, dp) : roundTo(v, dp));
+/** `v` must be ≤ `max` to pass */
+const shownMax = (v:number, max:number, dp:number) => (v > max && roundTo(v, dp) <= max ? ceilTo(v, dp) : roundTo(v, dp));
 const verdict = (checks:GuardCheck[], reasons:string[]): GuardResult => ({ ok: reasons.length === 0, reasons, checks });
 
 /** (a) + (b) */
@@ -32,8 +82,8 @@ export function checkStyle(changes:StyleChange[], palette:string[]): GuardResult
       const ratio = contrastRatio(fg, bg);
       const need = aaThreshold(c.fontPx);
       const pass = ratio >= need;
-      checks.push({ check: 'contrast', target: c.label, value: floorTo(ratio, 2), limit: need, result: pass ? 'pass' : 'fail', detail: `${toHex(fg)} on ${toHex(bg)}${c.fontPx ? ` at ${Math.round(c.fontPx * 10) / 10}px` : ''}` });
-      if (!pass) reasons.push(`contrast ${floorTo(ratio, 1).toFixed(1)} < ${need} on ${c.label}`);
+      checks.push({ check: 'contrast', target: c.label, value: shownMin(ratio, need, 2), limit: need, result: pass ? 'pass' : 'fail', detail: `${toHex(fg)} on ${toHex(bg)}${c.fontPx ? ` at ${Math.round(c.fontPx * 10) / 10}px` : ''}` });
+      if (!pass) reasons.push(`contrast ${shownMin(ratio, need, 1).toFixed(1)} < ${need} on ${c.label}`);
     }
     for (const hex of c.newColors) {
       const rgb = parseColor(hex);
@@ -50,8 +100,8 @@ export function checkStyle(changes:StyleChange[], palette:string[]): GuardResult
       }
       const { distance, index } = nearestPaletteDistance(rgb, pal);
       const pass = distance <= MAX_PALETTE_DE;
-      checks.push({ check: 'palette', target, value: ceilTo(distance, 1), limit: MAX_PALETTE_DE, result: pass ? 'pass' : 'fail', detail: `nearest brand colour ${toHex(pal[index])}` });
-      if (!pass) reasons.push(`colour ${hex} is ΔE ${ceilTo(distance, 1).toFixed(1)} from the brand palette (max ${MAX_PALETTE_DE})`);
+      checks.push({ check: 'palette', target, value: shownMax(distance, MAX_PALETTE_DE, 1), limit: MAX_PALETTE_DE, result: pass ? 'pass' : 'fail', detail: `nearest brand colour ${toHex(pal[index])}` });
+      if (!pass) reasons.push(`colour ${hex} is ΔE ${shownMax(distance, MAX_PALETTE_DE, 1).toFixed(1)} from the brand palette (max ${MAX_PALETTE_DE})`);
     }
   }
   return verdict(checks, reasons);
@@ -141,8 +191,8 @@ export function checkCopy(text:string, pageText:string, maxWords = MAX_HEADLINE_
 
 const NO_COPY = 'style-only variant: no new copy to check';
 
-/** Pre-render checks (a–d) for a whole variant. Mutates nothing; returns the verdict. */
-export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, palette:string[], pageText:string): GuardResult {
+/** Pre-render checks (a–d, f) for a whole variant. Mutates nothing; returns the verdict. */
+export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, palette:string[], pageText:string, page?:{ elements:El[]; ctaElId:string }): GuardResult {
   const style = checkStyle(v.styleChanges ?? [], palette);
   const reasons = [...style.reasons];
   const checks = [...style.checks];
@@ -159,6 +209,11 @@ export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, pale
       { check: 'dark_patterns', target: '—', value: null, limit: 0, result: 'n/a', detail: NO_COPY },
       { check: 'grounding', target: '—', value: null, limit: 0, result: 'n/a', detail: NO_COPY },
     );
+  }
+  if (page) {
+    const d = checkDeclutter(v, page.elements, page.ctaElId);
+    reasons.push(...d.reasons);
+    checks.push(...d.checks);
   }
   return verdict(checks, reasons);
 }

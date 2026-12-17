@@ -186,6 +186,7 @@ export type GuardCheckId =
   | 'copy_length'     // new headline copy: value = word count, limit = 12
   | 'dark_patterns'   // (c) new copy: value = hits (manipulative phrases + shouting), limit = 0
   | 'grounding'       // (d) new copy: value = claims not found in the page text, limit = 0
+  | 'declutter_target' // (f) declutter may only hide secondary elements: never the headline, goal CTA, logo, main nav… (yes/no)
   | 'layout_viewport' // (e) post-render: CTA still inside the first screen (yes/no, value null)
   | 'layout_overlap'; // (e) post-render: CTA does not overlap the headline (yes/no, value null)
 export type GuardCheck = {
@@ -228,8 +229,13 @@ export type AgentResult = {
   /** fair share of the CTA on the original page (desktop, 1 s) */
   baselineFairShare:number;
   outcome:AgentOutcome;
-  /** why the agent stopped (agent.stop step summary), if it stopped early */
+  /**
+   * Why the agent stopped. When it runs out of budget without meeting the stop rule this names the
+   * best variant and its numbers, so it is for AFTER the review gate.
+   */
   stopReason?:string;
+  /** the same reason with no variant scores: safe to show before the double-blind review */
+  stopReasonBlind?:string;
   /** recorded-run provenance; null when the run happened live in this session */
   replay:ReplayInfo|null;
 };

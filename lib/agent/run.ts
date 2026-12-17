@@ -14,7 +14,7 @@ import {
   type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
   type Variant, type VariantCtaStats, type VariantWithChecks, type VariantScore, type Viewport, type DurationS,
 } from '../contracts';
-import { ctaStatsFor, fairShareOf, roundPct } from '../engine/ctaStats';
+import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, roundPct } from '../engine/ctaStats';
 import { checkLayout, preRenderGuard, withGuard, withLayoutNa } from '../engine/guardrails';
 import { metricDeltas, metricValue } from '../engine/metrics';
 import { offlineDiagnose } from '../engine/offlineRules';
@@ -126,6 +126,8 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
   let mode:AgentResult['mode'] = 'offline';
   let outcome:AgentResult['outcome'] = 'experiments';
   let stopReason:string|undefined;
+  let stopReasonBlind:string|undefined;
+  let llmAnswered = 0;
   const headlineCandidates:string[] = [];
   const emit = (s:AgentStep) => { steps.push(s); input.onStep?.(s, steps); };
   const timeLeft = () => AGENT_BUDGET.ms - (now() - t0);
@@ -152,7 +154,7 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
       const { kept, dropped } = sanitizeHypotheses(res.hypotheses, elementIds, prefix);
       if (dropped.length) emit({ tool: 'validate.hypotheses', summary: `Dropped ${dropped.length} invalid item(s): ${dropped.slice(0, 3).join('; ')}`, ms: 0 });
       for (const c of res.headlineCandidates) if (!headlineCandidates.includes(c)) headlineCandidates.push(c);
-      if (kept.length) { mode = 'llm'; return kept; }
+      if (kept.length) { mode = 'llm'; llmAnswered++; return kept; }
       emit({ tool: 'validate.hypotheses', summary: 'No valid hypotheses from the LLM: using offline rules', ms: 0 });
     } else {
       const reason = !res ? 'LLM budget used' : isApiError(res) ? res.message : res.reason;
@@ -186,7 +188,7 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
     const built = hyps.map((h) => {
       const v = buildVariant(`v${nextVariant++}`, h.ops, opCtx);
       variantHypothesis[v.id] = h.id;
-      return { built: v, guarded: withGuard(v, preRenderGuard(v, input.capture.palette, input.capture.pageText)) };
+      return { built: v, guarded: withGuard(v, preRenderGuard(v, input.capture.palette, input.capture.pageText, { elements, ctaElId: input.goal.ctaElId })) };
     });
     const rejected = built.filter((b) => b.guarded.status === 'rejected');
     emit({
@@ -288,6 +290,7 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
   const improved = ctaStats.some((st) => allVariants.find((x) => x.id === st.variantId)?.status === 'ok' && meetsStopRule(st));
   const ruleText = `fair share ≥ ${STOP_RULE.fairShare.toFixed(1)}, or ≥ +${STOP_RULE.relativePct}% relative with ≥ +${STOP_RULE.fairShareGain} fair share`;
   const anyScored = scores.length > 0;
+  let ending:BudgetEnding = 'budget';
   if (!aborted() && deps.render && anyScored && !improved && timeLeft() > 30_000) {
     emit({ tool: 'agent.reflect', summary: `No variant met the stop rule (${ruleText}): reflecting once`, ms: 0 });
     const tried = r1.map((v) => {
@@ -302,12 +305,34 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
       allVariants.push(...(await experiment(fresh)));
       rounds = 2;
     } else {
+      ending = 'no_new_experiment';
       emit({ tool: 'agent.reflect', summary: 'Reflection produced no new experiment: stopping', ms: 0 });
     }
   } else if (improved) {
     stopReason = `A variant met the stop rule (${ruleText}); details hidden until your review`;
     emit({ tool: 'agent.stop', summary: `${stopReason}: no reflection needed`, ms: 0 });
+  } else if (!anyScored) {
+    ending = deps.render ? 'nothing_scored' : 'no_render';
+  } else {
+    ending = 'time';
   }
+
+  // the reflection round itself may have produced a variant that meets the rule
+  const okNow = new Set(allVariants.filter((v) => v.status === 'ok').map((v) => v.id));
+  if (!stopReason && rounds === 2 && ctaStats.some((st) => okNow.has(st.variantId) && meetsStopRule(st))) {
+    stopReason = `A variant met the stop rule after one reflection round (${ruleText}); details hidden until your review`;
+    emit({ tool: 'agent.stop', summary: stopReason, ms: 0 });
+  }
+  // ── ran out of budget without meeting the stop rule: say so, with the real numbers ──
+  if (!stopReason) {
+    const budget = budgetLabel(llmCalls, llmAnswered, rounds);
+    const okIds = new Set(allVariants.filter((v) => v.status === 'ok').map((v) => v.id));
+    const r = budgetStopReason(ending, budget, ctaStats.filter((st) => okIds.has(st.variantId)));
+    stopReason = r.full;
+    stopReasonBlind = r.blind;
+    emit({ tool: 'agent.stop', summary: r.blind, ms: 0 });
+  }
+  stopReasonBlind ??= stopReason;
 
   const llmUsed = steps.filter((s) => s.tool.startsWith('llm.') && s.model).length;
   emit({ tool: 'agent.done', summary: `${allVariants.length} variant(s), ${scores.length} scored, ${llmUsed} LLM call(s)${mode === 'offline' ? ' (offline rules)' : ''}, ${renderCalls} render call(s), ${Math.round((now() - t0) / 100) / 10}s`, ms: Math.round(now() - t0) });
@@ -316,10 +341,48 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
     result: {
       mode, hypotheses: allHyps, headlineCandidates, variants: allVariants.map(withLayoutNa), scores, steps, variantHypothesis, rounds,
       llmModels, tokens: { in: tokensIn, out: tokensOut }, notes,
-      ctaStats, baselineFairShare, outcome, stopReason, replay: null,
+      ctaStats, baselineFairShare, outcome, stopReason, stopReasonBlind, replay: null,
     },
     variantPerceptions,
     variantElements,
+  };
+}
+
+export type BudgetEnding = 'budget'|'no_new_experiment'|'time'|'nothing_scored'|'no_render';
+
+/** "2/2 LLM calls", "2/2 rounds, offline rules", or "2/2 LLM calls, 1 answered by offline rules". */
+export function budgetLabel(llmCalls:number, llmAnswered:number, rounds:number): string {
+  if (llmAnswered === 0) return `${rounds}/2 rounds, offline rules`;
+  const fallback = llmCalls - llmAnswered;
+  return `${llmCalls}/${AGENT_BUDGET.llmCalls} LLM calls${fallback ? `, ${fallback} answered by offline rules` : ''}`;
+}
+
+const signed = (v:number, dp:number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(dp)}`;
+
+/**
+ * Why the agent stopped without meeting the stop rule. `full` names the best variant (highest
+ * relative CTA change among variants that passed every guardrail) and its real numbers; `blind`
+ * hides them for the pre-review screens.
+ */
+export function budgetStopReason(ending:BudgetEnding, budget:string, stats:VariantCtaStats[]): { full:string; blind:string } {
+  if (ending === 'no_render' || ending === 'nothing_scored' || !stats.length) {
+    const why = ending === 'no_render'
+      ? 'variants from an upload cannot be rendered on a live page, so none was scored'
+      : 'no variant passed the guardrails and rendered, so none was scored';
+    const text = `Stopped (${budget}): ${why}. No attention evidence either way: test the CSS patch with the A/B plan.`;
+    return { full: text, blind: text };
+  }
+  const best = [...stats].sort((a, b) => b.relChangePct - a.relChangePct || (b.fairShareAfter - b.fairShareBefore) - (a.fairShareAfter - a.fairShareBefore))[0];
+  const gain = best.fairShareAfter - best.fairShareBefore;
+  const change = best.noChange
+    ? `no change in CTA attention share, fair share ${signed(gain, 3)}`
+    : `${formatDeltaPp(best.ctaDeltaPp)} (${formatRelPct(best)} relative), fair share ${signed(gain, 3)}`;
+  const lead = ending === 'time' ? `Stopped at the time budget (${budget}): no variant met the stop rule`
+    : ending === 'no_new_experiment' ? `Stopped after reflection (${budget}): no new experiment, and no variant met the stop rule`
+      : `Stopped at budget (${budget}): no variant met the stop rule`;
+  return {
+    full: `${lead}; best ${best.variantId} ${change}. Weak evidence — consider not shipping.`,
+    blind: `${lead}; details hidden until your review.`,
   };
 }
 

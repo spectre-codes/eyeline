@@ -1,8 +1,9 @@
 // Agent orchestrator with fake deps: budgets, reflection, upload mode, guardrails, copy ops unscored.
 import { describe, expect, it } from 'vitest';
 import type { CaptureOut, El, GoalContract, Perception, RenderReq } from '@/lib/contracts';
-import { HEALTHY_REASON, meetsStopRule, runAgent, type AgentDeps } from '@/lib/agent/run';
+import { budgetLabel, budgetStopReason, HEALTHY_REASON, meetsStopRule, runAgent, type AgentDeps } from '@/lib/agent/run';
 import { buildVariant, pickContrastColor } from '@/lib/engine/ops';
+import { checkDeclutter } from '@/lib/engine/guardrails';
 import { buildPerception } from '@/lib/engine/perceive';
 import { normalizeSum } from '@/lib/engine/model';
 
@@ -51,6 +52,10 @@ describe('runAgent', () => {
     // contrast_boost on a ΔE-far colour is rejected by the palette guardrail and never rendered
     const rejected = result.variants.filter((v) => v.status === 'rejected');
     expect(rejected.every((v) => !v.shot)).toBe(true);
+    // budget ran out without meeting the stop rule: explicit reason with real numbers (offline: rounds)
+    expect(result.stopReason).toMatch(/^Stopped at budget \(2\/2 rounds, offline rules\): no variant met the stop rule; best v\d+ no change in CTA attention share, fair share [+−]\d\.\d{3}\. Weak evidence — consider not shipping\.$/);
+    expect(result.stopReasonBlind).toBe('Stopped at budget (2/2 rounds, offline rules): no variant met the stop rule; details hidden until your review.');
+    expect(result.steps.find((s) => s.tool === 'agent.stop')!.summary).toBe(result.stopReasonBlind);
   });
 
   it('stops after round 1 when a variant meets the stop rule (fair share ≥ 1.0)', async () => {
@@ -99,7 +104,7 @@ describe('runAgent', () => {
     expect(byHyp('h2').guardChecks!.find((c) => c.check === 'grounding')).toMatchObject({ value: 0, result: 'pass' });
     for (const v of result.variants) {
       const kinds = new Set(v.guardChecks!.map((c) => c.check));
-      for (const k of ['contrast', 'palette', 'copy_length', 'dark_patterns', 'grounding', 'layout_viewport', 'layout_overlap'] as const) expect(kinds.has(k)).toBe(true);
+      for (const k of ['contrast', 'palette', 'copy_length', 'dark_patterns', 'grounding', 'declutter_target', 'layout_viewport', 'layout_overlap'] as const) expect(kinds.has(k)).toBe(true);
     }
     // a rendered style variant carries the measured layout and its contrast ratio
     const h1 = byHyp('h1').guardChecks!;
@@ -172,3 +177,60 @@ describe('guardrails see the effective style of a combined variant', () => {
   });
 });
 
+
+describe('budget stop reason', () => {
+  const st = (variantId:string, d:number, rel:number, before:number, after:number) =>
+    ({ variantId, ctaShareBefore: 0.251, ctaShareAfter: 0.251 + d, ctaDeltaPp: d, fairShareBefore: before, fairShareAfter: after, relChangePct: rel, noChange: false });
+  it('names the best variant with its real pp, relative and fair-share change', () => {
+    const r = budgetStopReason('budget', budgetLabel(2, 2, 2), [st('v1', 0.072, 28.8, 0.414, 0.441), st('v4', 0.091, 36.3, 0.414, 0.467), st('v2', -0.024, -9.7, 0.414, 0.381)]);
+    expect(r.full).toBe('Stopped at budget (2/2 LLM calls): no variant met the stop rule; best v4 +0.091 pp (+36% relative), fair share +0.053. Weak evidence — consider not shipping.');
+    expect(r.blind).toBe('Stopped at budget (2/2 LLM calls): no variant met the stop rule; details hidden until your review.');
+  });
+  it('labels the budget honestly when the LLM did not answer every call', () => {
+    expect(budgetLabel(2, 1, 2)).toBe('2/2 LLM calls, 1 answered by offline rules');
+    expect(budgetLabel(2, 0, 2)).toBe('2/2 rounds, offline rules');
+  });
+  it('says there is no evidence when nothing could be scored', () => {
+    expect(budgetStopReason('no_render', '1/2 rounds, offline rules', []).full).toMatch(/uploads? cannot be rendered.*No attention evidence either way/);
+  });
+});
+
+describe('declutter guardrail (same policy for LLM and offline rules)', () => {
+  it('rejects an LLM declutter that would hide the headline; allows social proof', async () => {
+    const { d, calls } = deps({
+      llm: async () => ({
+        hypotheses: [
+          { id: 'a', claim: 'Six elements compete above the fold', evidenceMetricIds: ['M7'], kind: 'attention', ops: [{ opId: 'declutter_above_fold', targetElId: 'h' }] },
+          { id: 'b', claim: 'Social proof pulls attention', evidenceMetricIds: ['M4'], kind: 'attention', ops: [{ opId: 'declutter_above_fold', targetElId: 'proof' }] },
+        ],
+        headlineCandidates: [],
+        steps: [{ tool: 'llm.diagnose', summary: '2 hypotheses', ms: 900, model: 'openai/gpt-oss-120b', tokensIn: 1200, tokensOut: 400 }],
+      }),
+    });
+    const { result } = await runAgent({ goal, capture, baseline: perceptionAt(1000, 400) }, d);
+    const byHyp = (h:string) => result.variants.find((v) => result.variantHypothesis[v.id] === h)!;
+    const hidden = byHyp('h1');
+    expect(hidden.status).toBe('rejected');
+    expect(hidden.reasons).toContain('declutter would hide the headline "Coffee roasted this week" (protected element)');
+    expect(hidden.guardChecks!.find((c) => c.check === 'declutter_target')).toMatchObject({ result: 'fail', target: 'headline "Coffee roasted this week"' });
+    expect(hidden.shot).toBeUndefined();
+    expect(result.scores.find((s) => s.variantId === hidden.id)).toBeUndefined();
+    expect(byHyp('h2').guardChecks!.find((c) => c.check === 'declutter_target')).toMatchObject({ result: 'pass' });
+    expect(calls.render).toBeGreaterThan(0);
+  });
+  it('blocks the goal CTA, the main nav and a block containing the CTA; allows a secondary nav', () => {
+    const page:El[] = [
+      ...els,
+      { id: 'nav1', role: 'nav', bbox: [0, 0, 1440, 64] },
+      { id: 'nav2', role: 'nav', bbox: [1100, 860, 300, 30] },
+      { id: 'wrap', role: 'other', bbox: [60, 400, 400, 100] },
+    ];
+    const verdict = (id:string) => checkDeclutter({ ops: [{ opId: 'declutter_above_fold', targetElId: id }] }, page, 'cta');
+    expect(verdict('cta').reasons[0]).toMatch(/would hide the goal CTA/);
+    expect(verdict('nav1').reasons[0]).toMatch(/would hide the main navigation/);
+    expect(verdict('wrap').reasons[0]).toMatch(/would hide a block that contains the goal CTA/);
+    expect(verdict('nav2').ok).toBe(true);
+    expect(verdict('proof').ok).toBe(true);
+    expect(checkDeclutter({ ops: [{ opId: 'cta_scale', targetElId: 'cta' }] }, page, 'cta').checks[0]).toMatchObject({ result: 'n/a' });
+  });
+});
