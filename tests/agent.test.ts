@@ -234,3 +234,26 @@ describe('declutter guardrail (same policy for LLM and offline rules)', () => {
     expect(checkDeclutter({ ops: [{ opId: 'cta_scale', targetElId: 'cta' }] }, page, 'cta').checks[0]).toMatchObject({ result: 'n/a' });
   });
 });
+
+describe('claims.check in the agent loop', () => {
+  it('drops an LLM hypothesis whose number matches no measurement and logs it', async () => {
+    const { d } = deps({
+      llm: async () => ({
+        hypotheses: [
+          { id: 'a', claim: 'The CTA gets 57.3% of attention', evidenceMetricIds: ['M1'], kind: 'attention', ops: [{ opId: 'cta_scale', targetElId: 'cta' }] },
+          { id: 'b', claim: 'The CTA is hard to read', evidenceMetricIds: ['M5'], kind: 'attention', ops: [{ opId: 'contrast_boost', targetElId: 'cta' }] },
+        ],
+        headlineCandidates: [],
+        steps: [{ tool: 'llm.diagnose', summary: '2 hypotheses', ms: 900, model: 'openai/gpt-oss-120b', tokensIn: 1200, tokensOut: 400 }],
+      }),
+    });
+    const { result } = await runAgent({ goal, capture, baseline: perceptionAt(1000, 400) }, d);
+    const check = result.steps.find((s) => s.tool === 'claims.check')!;
+    expect(check.summary).toMatch(/^dropped hypothesis 1 \("The CTA gets 57.3% of attention"\): 57.3% matches no measured value$/);
+    expect(result.hypotheses.some((h) => h.claim.includes('57.3%'))).toBe(false);
+    expect(result.hypotheses.some((h) => h.claim === 'The CTA is hard to read')).toBe(true);
+    // the check runs after the LLM step and before the hypotheses are used
+    const idx = (t:string) => result.steps.findIndex((s) => s.tool === t);
+    expect(idx('llm.diagnose')).toBeLessThan(idx('claims.check'));
+  });
+});

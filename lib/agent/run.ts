@@ -16,6 +16,7 @@ import {
 } from '../contracts';
 import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, roundPct } from '../engine/ctaStats';
 import { checkLayout, preRenderGuard, withGuard, withLayoutNa } from '../engine/guardrails';
+import { checkClaims } from './claimNumbers';
 import { metricDeltas, metricValue } from '../engine/metrics';
 import { offlineDiagnose } from '../engine/offlineRules';
 import { buildVariant, toVariant, type OpContext } from '../engine/ops';
@@ -151,7 +152,10 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
         emit(s);
         if (s.model) { if (!llmModels.includes(s.model)) llmModels.push(s.model); tokensIn += s.tokensIn ?? 0; tokensOut += s.tokensOut ?? 0; }
       }
-      const { kept, dropped } = sanitizeHypotheses(res.hypotheses, elementIds, prefix);
+      // every number in a claim must match a measured value (slips corrected, others dropped)
+      const checked = checkClaims(res.hypotheses, payload);
+      emit(checked.step);
+      const { kept, dropped } = sanitizeHypotheses(checked.hypotheses, elementIds, prefix);
       if (dropped.length) emit({ tool: 'validate.hypotheses', summary: `Dropped ${dropped.length} invalid item(s): ${dropped.slice(0, 3).join('; ')}`, ms: 0 });
       for (const c of res.headlineCandidates) if (!headlineCandidates.includes(c)) headlineCandidates.push(c);
       if (kept.length) { mode = 'llm'; llmAnswered++; return kept; }

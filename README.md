@@ -167,6 +167,7 @@ Notes for the screens:
   - Dark-pattern regex and an ALL-CAPS check.
   - Grounding: numbers, prices, certifications and proper nouns in new copy must appear in the page text.
   - Headlines ≤ 12 words.
+  - **claims.check** (LLM hypotheses, logged as an agent step). Every number in a claim must match a value the model was given (metric, element share or rank, fair share, a tried variant's change) within display rounding. It must also be about the same subject: the nearest "CTA/button", "headline", "hero", "leak"… before it. A ×100 slip of a same-subject value is corrected ("14 % → 0.142% (M1)"); any other unmatched number drops the hypothesis. Limits: numbers written as words ("a quarter", "fourteen") are not checked, a right number tied to the wrong element can pass, and comparison bounds ("below 0.5") are dropped even when true.
   - Declutter may hide only secondary elements: social proof, badges, secondary CTAs, a secondary nav or minor elements. It may never hide the headline, the goal CTA, the logo, the main nav, or a block containing the CTA. The offline rules and the LLM are held to the same policy.
 
   After render, the CTA must stay in the viewport and must not overlap the headline.
@@ -190,11 +191,11 @@ Notes for the screens:
 
 | Demo (`run.json`) | Model(s) | LLM calls | Tokens (prompt / completion) | LLM latency | Rounds | Best variant (model prediction) |
 |---|---|---|---|---|---|---|
-| Brewly | gpt-oss-120b | 2 | 2,931 / 1,050 | 3.7 s | 2 (budget; stop rule not met) | v1 `cta_scale` + `contrast_boost` + whitespace: +48 %, fair share 0.21 → 0.24 |
-| Ledgerly | gpt-oss-120b | 2 | 3,621 / 774 | 3.1 s | 2 (budget; stop rule not met) | v3 `cta_scale`: +29 %, fair share 0.41 → 0.44 |
-| Pulse | gpt-oss-120b | 1 | 1,205 / 515 | 1.8 s | 1 (stop rule met) | v1 `cta_emphasis` + whitespace: +36 %, fair share 0.91 → 1.26 |
+| Brewly | gpt-oss-120b | 1 | 1,300 / 512 | 2.2 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale` + whitespace: +206 %, fair share 0.21 → 0.48 |
+| Ledgerly | gpt-oss-120b | 2 | 3,616 / 840 | 3.6 s | 2 (budget; stop rule not met) | v1 `cta_scale`: +29 %, fair share 0.41 → 0.44 |
+| Pulse | gpt-oss-120b | 1 | 1,205 / 461 | 1.5 s | 1 (stop rule met by v1 `cta_emphasis`: fair share 0.91 → 1.12) | v2 `cta_scale`: +42 %, fair share 0.91 → 0.99 |
 
-The offline-rules recording of each page is in `run-offline.json` (0 tokens). **One variant was rejected across the six recordings:** in the LLM run, Pulse v2 tried to hide the page's main navigation, and the declutter guardrail blocked it. (In an earlier recording the LLM tried to hide Pulse's headline. That variant "won" with fair share 2.9 only because the headline was gone, and it is the reason this guardrail exists.) Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, declutter target, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
+The offline-rules recording of each page is in `run-offline.json` (0 tokens). **One variant was rejected across the six recordings:** in the LLM run, Pulse v3 tried to hide the page's main navigation, and the declutter guardrail blocked it. (In an earlier recording the LLM tried to hide Pulse's headline. That variant "won" with fair share 2.9 only because the headline was gone, and it is the reason this guardrail exists.) Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, declutter target, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
 
 Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-17): all three models returned valid JSON with `finish_reason: stop`.
 
@@ -211,7 +212,7 @@ Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-1
 | Tool / model | Provider | Role | Plan | Per run |
 |---|---|---|---|---|
 | Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
-| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,720–4,395 tokens per run. |
+| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,666–4,456 tokens per run. |
 | Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
 | Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
 
@@ -254,7 +255,7 @@ Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-1
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
 - The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
-- The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.4K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. qwen/qwen3.8-27b's hidden reasoning used 1,412 of its 1,500 completion tokens in the smoke test, so a longer answer from it may be cut off; the gateway treats that as invalid and moves on.
+- The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.5K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. qwen/qwen3.8-27b's hidden reasoning used 1,412 of its 1,500 completion tokens in the smoke test, so a longer answer from it may be cut off; the gateway treats that as invalid and moves on.
 
 ## Tests
 
