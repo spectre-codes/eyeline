@@ -67,7 +67,6 @@ Every decision is saved in a hashed Decision Record.
 | openai/gpt-oss-20b, qwen/qwen3.8-27b | Groq | fallbacks | free tier | only on rate limit |
 | Offline rules | ours | fallback when no LLM | n/a | 0 tokens |
 | Playwright + @sparticuz/chromium | open source | page capture and variant rendering | open source, Vercel free plan | 1–2 browser sessions |
-| Cloudflare Workers AI (⟦only if used⟧) | Cloudflare | LLM fallback | free plan | only if Groq is unavailable |
 **Build-time AI (declared):** Claude (Anthropic: chat for planning, Claude Code for coding), Antigravity (Google, coding), Gemini (Google, ideation and research). No paid AI is used at runtime.
 
 ## Responsible AI

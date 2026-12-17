@@ -61,7 +61,7 @@ export const MODEL_CARD = {
   },
   determinism: 'Deterministic for the same input in the same browser (same image → same map; covered by a unit test). Different browsers/CPUs may differ in the last float bits.',
   /**
-   * Parity, measured 2026-12-17 with scripts/dev/parity-dump.ts + parity_ref.py + parity-worker.ts.
+   * Parity, measured 2026-12-17 with scripts/dev/parity-dump.ts + parity_ref.py + parity-worker.ts (the worker half used the /dev/engine page, removed after the measurement; see commit 4ce0b34).
    * CC = Pearson correlation of the final attention maps on the 360×225 screenshot grid (1 s model;
    * 3 s is within ±0.0002 of these). Reference = Python 3.12 + onnxruntime 1.32 (CPU) + Pillow 13.0
    * running the same INT8 file.

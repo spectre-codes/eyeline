@@ -19,10 +19,11 @@ npm run dev          # predev downloads + verifies the model files (≈ 63 MB, o
 | Command | What it does |
 |---|---|
 | `npm run dev` / `npm run build` | Both run `scripts/fetch-models.mjs` first: copies the ONNX Runtime WASM files to `public/ort/` and downloads the attention models to `public/models/` (SHA-256 pinned). |
-| `npm test` | 71 vitest tests (engine, guardrails, SSRF + egress guard, stats, record hashing, LLM gateway, agent loop, real-model determinism). |
+| `npm test` | vitest suite (engine, Pillow-exact preprocessing, guardrails, SSRF + egress guard, stats, record hashing, LLM gateway, agent loop + stop rule, real-model determinism and geometry). |
 | `npm run typecheck` | `tsc --noEmit`, strict. |
-| `npm run precompute` | Rebuilds the 3 demo runs in `public/demo/{slug}/` from our own demo sites (needs a local Chromium; see below). |
-| `/dev/engine` | Engine self-check page: loads the model in the worker and compares browser vs Node metrics on a demo screenshot. |
+| `npm run precompute` | Rebuilds the 3 demo runs in `public/demo/{slug}/` from our own demo sites (needs a local Chromium; see below). With `GROQ_API_KEY` it records two sets: `run.json` (LLM) and `run-offline.json` (offline rules). Without a key, only the offline set is recorded, as `run.json`. |
+| `npx tsx scripts/dev/llm-smoke.ts` | One real call per Groq model. It writes the models that answered with valid JSON to `lib/llmVerified.json`; the disclosure lists only those. |
+| `node scripts/dev/function-sizes.mjs` | After `next build`: uncompressed size of each `/api` function, and a check that no model or demo asset is traced into one. |
 
 No API key is needed. Without one, the agent uses deterministic offline rules. To enable the LLM path, copy `.env.example` to `.env.local` and set `GROQ_API_KEY` (free tier).
 
@@ -32,7 +33,6 @@ No API key is needed. Without one, the agent uses deterministic offline rules. T
 |---|---|
 | `GROQ_API_KEY` | LLM diagnose/reflect via Groq (free tier). |
 | `GROQ_MODELS` | Override the chain. Default: `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b`. |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | Second LLM fallback (Workers AI). Default model `@cf/openai/gpt-oss-120b`. |
 | `NEXT_PUBLIC_MODEL_BASE_URL` | Serve the ONNX files from somewhere else (e.g. a Hugging Face model repo, which sends CORS headers). Default `/models/`. |
 | `NEXT_PUBLIC_MODEL_PRECISION` | `int8` (default) or `fp16`. |
 | `EYELINE_SKIP_MODEL_FETCH=1` | Skip the model download in `predev`/`prebuild`. |
@@ -177,11 +177,13 @@ Notes for the screens:
 | What | Result |
 |---|---|
 | Model inference in the browser worker (1 thread) | 999 ms (1 s model), 903 ms (3 s model) per map |
-| Browser vs Node on the same Brewly screenshot | M1 0.17 % vs 0.16 %, M3 20.25 % vs 19.93 %, M4 40.47 % vs 41.26 %. Ranks, contrast and tap target identical. The small gap comes from JPEG decoding in canvas vs jpeg-js. |
+| Browser worker vs Node, same images | Bit-identical maps on PNG input. Map CC ≥ 0.9997 on the JPEG screenshots; the only difference is the JPEG decoder (Chromium vs jpeg-js). |
+| Ours vs Python onnxruntime + Pillow (training preprocessing) | Map CC 0.9997–0.9999 on Brewly, Ledgerly, Pulse, python.org and w3.org. |
 | `/api/capture` | example.com 3.7 s; linear.app 10–12 s; notion.com 14.6–15 s (desktop + mobile, end to end; the egress guard adds no measurable time) |
 | `/api/render`, 2 variants on example.com | 2.6 s |
-| Demo agent runs, offline rules | Brewly 3.9 s, Ledgerly 7.8 s (with reflection), Pulse 2.7 s; 0 LLM calls, 0 tokens, 1–2 render calls |
-| Model-predicted CTA attention change of the best variant (offline rules) | Brewly +87 % (`cta_emphasis` + whitespace; v3 `contrast_boost` rejected for palette drift ΔE 24.7). Ledgerly +36 % after one reflection round. Pulse +41 %. These are **model predictions, not conversions.** |
+| Demo agent runs, offline rules | Brewly 5.8 s, Ledgerly 8.2 s (with reflection), Pulse 2.7 s; 0 LLM calls, 0 tokens, 1–2 render calls |
+| Model-predicted CTA change of the best variant (offline rules, desktop 1 s) | Brewly v1 (`cta_emphasis` + whitespace): +84 %, fair share 0.21 → 0.38. Its v3 `contrast_boost` now uses the brand red `#d13520` (4.61:1), so it passes; the old synthesized colour was rejected for ΔE 24.7. Ledgerly v4 (hero dampen + declutter): +34 %, fair share 0.41 → 0.56, after one reflection round. Pulse v1 (whitespace + scale): +50 %, fair share 0.91 → 1.05. These are **model predictions, not conversions.** |
+| Pulse (control) baseline, desktop 1 s | Fair share 0.907, CTA rank 4 of 6, contrast 7.9:1 (passes). Below 1.0, so the "healthy page" outcome does **not** apply. At 3 s the fair share is 1.25. |
 
 LLM-mode token counts are recorded per call from Groq's `usage` field and shown in the agent log/HUD. This build was tested without a Groq key, so no LLM token figures are claimed here.
 
@@ -192,18 +194,16 @@ LLM-mode token counts are recorded per call from Groq's `usage` field and shown 
 | Tool / model | Provider | Role | Plan | Per run |
 |---|---|---|---|---|
 | Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
-| `openai/gpt-oss-120b` | Groq | diagnose + reflect | free tier | ≤ 2 calls |
-| `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | Groq | fallbacks | free tier | only on rate limit or error |
-| Workers AI (optional) | Cloudflare | last LLM fallback | free plan | only if configured and Groq fails |
+| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. **Not verified in this build:** no Groq key was available, so `lib/llmVerified.json` is empty and the in-app disclosure lists no LLM model. |
 | Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
 | Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
 
 **Build-time AI (declared):** Claude (Anthropic: chat for planning; Claude Code for the engine, agent, API and tests), Antigravity (Google: the UI), Gemini (Google: ideation and research). No paid AI is used at runtime.
 
-### Attribution
-- **Foveacast** by K. Hawkins, MIT licence.
-- **MSI-Net**: A. Kroner, M. Senden, K. Driessens, R. Goebel, "Contextual encoder–decoder network for visual saliency prediction", *Neural Networks* 129 (2020). MIT licence.
-- **UEyes**: Y. Jiang, L. A. Leiva, H. Rezazadegan Tavakoli, P. R. B. Houssel, J. Kylmälä, A. Oulasvirta, "UEyes: Understanding Visual Saliency across User Interface Types", CHI 2023. Dataset licensed **CC BY 4.0**. The fine-tuned weights are derived from it.
+### Credits and attribution
+- **UEyes** (training data). Jiang, Y., Leiva, L. A., Rezazadegan Tavakoli, H., Houssel, P. R. B., Kylmälä, J., & Oulasvirta, A. (2023). *UEyes: Understanding Visual Saliency across User Interface Types.* CHI '23, Article 285. [doi:10.1145/3544548.3581096](https://doi.org/10.1145/3544548.3581096). Dataset licensed **CC BY 4.0**: **citation required**. The fine-tuned weights EYELINE ships are derived from it.
+- **MSI-Net** (architecture). Kroner, A., Senden, M., Driessens, K., & Goebel, R. (2020). *Contextual Encoder-Decoder Network for Visual Saliency Prediction.* Neural Networks 129, 261–270. [doi:10.1016/j.neunet.2020.05.004](https://doi.org/10.1016/j.neunet.2020.05.004). **MIT** licence.
+- **Foveacast** and **foveacast-training** (fine-tuned ONNX weights, preprocessing contract, published accuracy numbers). Ken Hawkins, [github.com/khawkins98/Foveacast](https://github.com/khawkins98/Foveacast) and [github.com/khawkins98/foveacast-training](https://github.com/khawkins98/foveacast-training). **MIT** licence.
 - **ONNX Runtime Web** (MIT), **Playwright** (Apache-2.0), **@sparticuz/chromium** (MIT).
 
 ---
@@ -228,14 +228,16 @@ LLM-mode token counts are recorded per call from Groq's `usage` field and shown 
 
 - The model predicts bottom-up visual attention in the first seconds. It does not predict intent, comprehension or conversion. A higher CTA share is a hypothesis to A/B test, not a result.
 - Only the first screen is analysed. The fixation order is an approximation.
-- Absolute CTA shares on real pages are small (often < 1 %), because the model spreads attention over headlines, faces and imagery. Changes are therefore reported relative to the original. The variant ranking uses the unrounded share (`deltas.M1_rel`).
+- Absolute CTA shares on real pages are small (often < 1 %), because the model spreads attention over headlines, faces and imagery. Shares under 1 % are shown with 3 decimals, and a change under 0.005 percentage points is "no change" (no relative %). The agent's stop rule therefore also uses **fair share** (CTA attention share ÷ CTA area share; 1.0 = attention-neutral): it stops if the best variant reaches fair share ≥ 1.0, or if it is ≥ +20 % relative **and** gains ≥ +0.15 fair share. Otherwise it reflects once.
+- The model sees 320×240. A 1440×900 screenshot is shrunk 4.5×, so small text and buttons are heavily downscaled.
 - Weaker on dense dashboards, heavy animation and non-Latin scripts. The eye-tracking data comes from a limited participant pool, and attention can differ by culture, device and reading direction.
 - **Element detection** is heuristic:
   - Live pages use a DOM pass: headline, CTA ranking, nav, logo, hero media, social proof, badges.
   - Uploads use a block detector; the user confirms the CTA.
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
-- The Vercel deployment and the Cloudflare free-plan model availability were not verified in this build. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
+- The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
+- The Groq models were not smoke-tested in this build (no key). Run `npx tsx scripts/dev/llm-smoke.ts` with a key before claiming them.
 
 ## Tests
 
@@ -252,6 +254,9 @@ The suite covers:
 - SSRF blocks 127.0.0.1, 10.0.0.5, 169.254.169.254, [::1], CGNAT, IPv6 private, v4-mapped and a hostname that resolves privately. The egress proxy refuses the same targets (plus odd ports) for CONNECT and plain-http requests.
 - Sample size within 1 % of a reference.
 - Stable SHA-256 hashes.
-- LLM gateway: 429 fallthrough, reasoning parameters, zod validation, offline fallback.
-- Agent budgets and reflection; upload mode; copy variants are never scored.
-- **The real INT8 model is deterministic across two sessions.**
+- LLM gateway: Groq only; a 429 moves to the next model immediately; truncated JSON moves on; reasoning parameters; zod validation; prompt ≤ 2,000 tokens; offline fallback.
+- Agent budgets and reflection; the fair-share stop rule; the gated healthy outcome; upload mode; copy variants are never scored; guardrails judge the merged style of combined ops; palette-first `contrast_boost`.
+- One rounding rule ("no change" iff |Δ| < 0.005 pp).
+- Egress guard: refuses private targets; can't bind → `EGRESS_UNAVAILABLE` and Chromium is never launched.
+- Preprocessing: byte-for-byte equal to Pillow's BICUBIC resize; letterbox geometry; Python-style rounding.
+- **The real INT8 model is deterministic across two sessions**, and a lone dark box on white gets the map peak (38.5 px from its centre).
