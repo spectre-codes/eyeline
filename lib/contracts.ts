@@ -112,6 +112,8 @@ export type DiagnosePayload = {
   elements:LlmElementSummary[];
   pageText:string;
   palette:string[];
+  /** CTA share ÷ CTA area share on the original (1.0 = attention-neutral) */
+  ctaFairShare?:number;
   /** reflect only: what round 1 tried and how it scored */
   tried?:{ variantId:string; ops:Op[]; status:Variant['status']; reasons:string[]; deltas?:Record<string,number> }[];
 };
@@ -124,7 +126,7 @@ export type LlmRes = LlmOk | LlmFallback | ApiError;
 export type HealthRes = {
   ok:boolean;
   time:string;
-  llm:{ groq:boolean; cloudflare:boolean; models:string[] };
+  llm:{ groq:boolean; models:string[] };
   browser:{ available:boolean; detail:string };
   version:string;
 };
@@ -235,6 +237,11 @@ export type DemoRun = {
   /** desktop 1 s perception of each rendered variant (for the before/after view) */
   variantPerception:Record<string, PerceptionWire>;
   models:{ attention:string };
+  /**
+   * The recorded agent runs available for this page: `llm` (Groq, recorded with a real key) and
+   * `offline` (deterministic rules, 0 tokens). Paths to DemoRun JSON files; this file is one of them.
+   */
+  recordedSets?:{ llm?:string; offline?:string };
 };
 
 // ── whole run session (convenience for the UI state machine) ──

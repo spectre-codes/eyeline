@@ -121,6 +121,7 @@ export function S5AgentLabScreen({
                   <span>
                     Agent complete · {agentResult?.rounds ?? 1} round{(agentResult?.rounds ?? 1) > 1 ? 's' : ''}
                     {agentResult?.mode === 'offline' ? ' · Offline rules (0 tokens)' : ''}
+                    {agentResult?.replay ? ` · Recorded ${agentResult.replay.recordedAt.slice(0, 16).replace('T', ' ')} UTC (replay, no live calls)` : ''}
                   </span>
                 </>
               )}
@@ -129,7 +130,7 @@ export function S5AgentLabScreen({
           <h1 className="text-xl font-semibold text-zinc-100">Agent Lab</h1>
           {!hideSubtitle && (
             <p className="mt-0.5 text-xs text-zinc-400">
-              Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and rendered live. Variant scores stay locked until Double-Blind Review.
+              Hypotheses grounded in your metrics, filtered by WCAG/brand/copy guardrails, and {isDemo ? 'replayed from a recorded run' : 'rendered live'}. Variant scores stay locked until Double-Blind Review.
             </p>
           )}
         </div>
@@ -459,7 +460,7 @@ export function S5AgentLabScreen({
                         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
                           <IconSpinner size={20} className="text-zinc-300" />
                           <span className="mt-2.5 text-xs text-zinc-400">
-                            Rendering variant {v.id.toUpperCase()} on live page…
+                            {isDemo ? `Replaying the recorded render of variant ${v.id.toUpperCase()}…` : `Rendering variant ${v.id.toUpperCase()} on the live page…`}
                           </span>
                         </div>
                       ) : v.shot ? (

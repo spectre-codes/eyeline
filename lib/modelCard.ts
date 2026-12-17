@@ -5,6 +5,7 @@
 //   README.md "Results" + "Practical notes on quality", docs/training-guide.md "Experiment log" and
 //   "Precision variants and quality". EYELINE did not re-run the UEyes evaluation.
 import { MODEL_INFO } from './engine/modelFiles';
+import llmVerified from './llmVerified.json';
 
 export type EvalRow = { cc:number; kld:number; nss:number };
 export type DurationCard = {
@@ -110,6 +111,19 @@ export const MODEL_CARD = {
     'The fixation order is an approximation (blur + winner-take-all + inhibition of return), not a scanpath model.',
     'Copy changes (headline_rewrite) are never scored by this pixel model: they are only checked for grounding, length and dark patterns.',
   ],
+} as const;
+
+/**
+ * Runtime LLM disclosure: ONLY models that answered a real smoke-test call with valid JSON
+ * (scripts/dev/llm-smoke.ts writes lib/llmVerified.json). Unverified models are not listed.
+ */
+export const LLM_DISCLOSURE = {
+  provider: 'Groq free tier, called server-side by /api/llm (the key never reaches the browser)',
+  verifiedAt: llmVerified.verifiedAt as string|null,
+  models: (llmVerified.models as { model:string; promptTokens:number; completionTokens:number; latencyMs:number }[]).map((m) => m.model),
+  smoke: llmVerified.models as { model:string; promptTokens:number; completionTokens:number; latencyMs:number }[],
+  budget: '≤ 2 calls per run (diagnose + one reflect); prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low',
+  fallback: 'deterministic offline rules (0 tokens) when no model answers: no key, rate limit (429 → next model immediately), timeout or invalid JSON',
 } as const;
 
 /** Credits that must travel with the model (UEyes is CC BY 4.0: citation required). */

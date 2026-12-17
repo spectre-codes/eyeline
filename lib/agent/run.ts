@@ -14,7 +14,7 @@ import {
   type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
   type Variant, type VariantCtaStats, type VariantScore, type Viewport, type DurationS,
 } from '../contracts';
-import { ctaStatsFor, fairShareOf } from '../engine/ctaStats';
+import { ctaStatsFor, fairShareOf, roundPct } from '../engine/ctaStats';
 import { checkLayout, preRenderGuard, withGuard } from '../engine/guardrails';
 import { metricDeltas, metricValue } from '../engine/metrics';
 import { offlineDiagnose } from '../engine/offlineRules';
@@ -70,7 +70,9 @@ export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): Diagn
     .filter((e) => shares.has(e.id))
     .sort((a, b) => (shares.get(b.id)!.share - shares.get(a.id)!.share))
     .slice(0, 24)
-    .map((e) => ({ id: e.id, role: e.role, text: e.text?.slice(0, 80), share: Math.round(shares.get(e.id)!.share * 1000) / 10, rank: shares.get(e.id)!.rank, bbox: e.bbox }));
+    .map((e) => ({ id: e.id, role: e.role, text: e.text?.slice(0, 80), share: roundPct(shares.get(e.id)!.share * 100), rank: shares.get(e.id)!.rank, bbox: e.bbox }));
+  const shot = input.capture.shots.find((s) => s.viewport === viewport);
+  const ctaRow = input.baseline.elShares.find((s) => s.id === input.goal.ctaElId);
   return {
     goal: { action: input.goal.action, audience: input.goal.audience, ctaElId: input.goal.ctaElId },
     viewport,
@@ -78,6 +80,7 @@ export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): Diagn
     elements,
     pageText: input.capture.pageText.slice(0, 1500),
     palette: input.capture.palette.slice(0, 8),
+    ...(shot ? { ctaFairShare: Math.round(fairShareOf(ctaRow, shot.width, shot.height) * 1000) / 1000 } : {}),
   };
 }
 
@@ -287,7 +290,11 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
   const anyScored = scores.length > 0;
   if (!aborted() && deps.render && anyScored && !improved && timeLeft() > 30_000) {
     emit({ tool: 'agent.reflect', summary: `No variant met the stop rule (${ruleText}): reflecting once`, ms: 0 });
-    const tried = r1.map((v) => ({ variantId: v.id, ops: v.ops, status: v.status, reasons: v.reasons, deltas: scores.find((s) => s.variantId === v.id)?.deltas }));
+    const tried = r1.map((v) => {
+      const d = scores.find((s) => s.variantId === v.id)?.deltas;
+      const st = ctaStats.find((s) => s.variantId === v.id);
+      return { variantId: v.id, ops: v.ops, status: v.status, reasons: v.reasons, deltas: d && st ? { ...d, fairShareAfter: st.fairShareAfter } : d };
+    });
     const h2 = await think('reflect', { ...payload, tried }, 'r', 2, r1);
     const fresh = h2.filter((h) => !allHyps.some((x) => JSON.stringify(x.ops) === JSON.stringify(h.ops)));
     if (fresh.length) {

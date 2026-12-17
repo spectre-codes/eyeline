@@ -1,12 +1,17 @@
-// LLM gateway for diagnose / reflect. Chain: Groq gpt-oss-120b → gpt-oss-20b → qwen3.8-27b →
-// Cloudflare Workers AI (if configured) → { fallback: 'offline' } (the client runs offline rules).
+// LLM gateway for diagnose / reflect. Chain (Groq free tier only):
+//   openai/gpt-oss-120b → openai/gpt-oss-20b → qwen/qwen3.8-27b → { fallback: 'offline' } (the client
+//   runs the deterministic offline rules).
 //
-// Groq reasoning parameters (checked against console.groq.com/docs/reasoning, Dec 17 2026):
-//   gpt-oss-*: reasoning_effort low|medium|high; `reasoning_format` is NOT supported → use
-//              include_reasoning:false to keep reasoning text out of the response.
-//   qwen/qwen3.8-27b: reasoning_effort none|default|low|medium|high; reasoning_format must be
-//              'parsed' or 'hidden' when JSON mode is on → we send 'hidden'.
-// JSON mode (response_format json_object) is supported by all three. 20 s timeout per provider.
+// Free tier ≈ 8K tokens/min per model, so every call is small: prompt (system + user) capped at
+// ≈ MAX_INPUT_TOKENS, reasoning_effort 'low', max_completion_tokens MAX_COMPLETION_TOKENS. A 429 moves
+// to the next model IMMEDIATELY (no retry wait). A reply cut off at the completion cap
+// (finish_reason 'length') counts as invalid and also moves on.
+//
+// Groq reasoning parameters (console.groq.com/docs/reasoning):
+//   gpt-oss-*: reasoning_effort low|medium|high; `reasoning_format` is NOT supported → we send
+//              include_reasoning:false to keep reasoning text out of the reply.
+//   qwen/qwen3.8-27b: reasoning_effort + reasoning_format 'hidden' (required with JSON mode).
+// If Groq rejects a reasoning parameter (400), the same model is retried once without them.
 import { z } from 'zod';
 import {
   METRIC_IDS, OP_IDS, OP_LABELS,
@@ -15,20 +20,25 @@ import {
 
 export const DEFAULT_GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 export const PROVIDER_TIMEOUT_MS = 20_000;
-export const MAX_INPUT_TOKENS = 3500;
+/** whole chain must finish inside the 60 s function limit */
+export const CHAIN_DEADLINE_MS = 50_000;
+/** system + user prompt budget (estimated tokens) */
+export const MAX_INPUT_TOKENS = 2000;
+export const MAX_COMPLETION_TOKENS = 1500;
+export const REASONING_EFFORT = 'low';
 
 export type LlmEnv = {
   [key:string]:string|undefined;
   GROQ_API_KEY?:string;
   GROQ_MODELS?:string;
-  CLOUDFLARE_ACCOUNT_ID?:string;
-  CLOUDFLARE_API_TOKEN?:string;
-  CLOUDFLARE_MODEL?:string;
 };
 
 export function groqModels(env:LlmEnv): string[] {
   return env.GROQ_MODELS ? env.GROQ_MODELS.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_GROQ_MODELS;
 }
+
+/** Conservative token estimate for JSON-heavy prompts (≈ 3 chars per token). */
+export const estimateTokens = (s:string) => Math.ceil(s.length / 3);
 
 const OpZ = z.object({
   opId: z.string(),
@@ -51,41 +61,54 @@ const OP_DOC = (OP_IDS as OpId[]).map((o) => `- ${o}: ${OP_LABELS[o]}${o === 'he
 
 export function systemPrompt(kind:LlmKind): string {
   return [
-    'You are EYELINE, a careful landing-page attention analyst. A pixel-level attention model (trained on real eye-tracking of user interfaces) has measured where first-time visitors look. You turn those measurements into testable hypotheses.',
+    'You are EYELINE, a careful landing-page attention analyst. A pixel-level attention model (trained on real eye-tracking of user interfaces) measured where first-time visitors look in the first second. Turn the measurements into testable hypotheses.',
+    'Metrics: M1 CTA share of attention (%), M2 CTA rank by attention density, M3 headline share (%), M4 attention leak to nav/logos/hero media/other (%), M5 CTA text contrast (:1, pass = WCAG AA), M6 mobile tap target (px), M7 elements above the fold. fairShare = CTA share ÷ CTA area share (1.0 = the attention its size alone earns). Element share is %.',
     'Rules:',
     '- Return ONLY a JSON object: {"hypotheses":[{"claim":string,"evidenceMetricIds":string[],"ops":[{"opId":string,"targetElId":string,"params"?:object}],"kind":"attention"|"copy"}],"headlineCandidates":string[]}',
-    `- At most 3 hypotheses, each with 1 to 3 ops. evidenceMetricIds must be chosen from: ${METRIC_IDS.join(', ')}.`,
+    `- At most 3 hypotheses, each with 1 to 3 ops. evidenceMetricIds from: ${METRIC_IDS.join(', ')}.`,
     '- targetElId must be one of the element ids given. Never invent ids.',
     `- opId must be one of:\n${OP_DOC}`,
     '- kind "attention" hypotheses use only attention ops. kind "copy" hypotheses use only headline_rewrite.',
-    '- Copy: at most 12 words; use only facts, numbers and names that appear in the page text; no urgency or scarcity (no "hurry", "limited time", "only N left", "act now", "last chance"); no ALL CAPS.',
-    '- Claims must cite the measured numbers. Never promise conversion lifts: attention is not conversion.',
-    '- headlineCandidates: up to 3 clearer headline options following the copy rules (may be empty).',
+    '- Copy: at most 12 words; only facts, numbers and names from the page text; no urgency or scarcity ("hurry", "limited time", "only N left", "act now", "last chance"); no ALL CAPS.',
+    '- Claims cite the measured numbers, briefly. Never promise conversion lifts: attention is not conversion.',
+    '- headlineCandidates: up to 3 clearer headlines following the copy rules (may be empty).',
     kind === 'reflect'
-      ? '- This is the REFLECTION round: the "tried" list shows what was tested and the metric deltas (variant minus original). Propose DIFFERENT ops or targets that address why those did not raise M1 (CTA share) by 20%.'
+      ? '- REFLECTION round: "tried" lists what was tested with deltas (variant minus original; fairShareAfter = the variant\'s CTA fair share). None reached fair share 1.0 or gained +0.15 fair share with +20% relative. Propose DIFFERENT ops or targets that address why.'
       : '- Prioritise the goal: the founder wants visitors to take the stated action via the CTA element.',
   ].join('\n');
 }
 
-/** Rough token estimate (≈ 4 chars/token) and trimming to stay under MAX_INPUT_TOKENS. */
-export function userPrompt(payload:DiagnosePayload): string {
-  const p = { ...payload, pageText: payload.pageText.slice(0, 1500), elements: [...payload.elements] };
+/**
+ * Compact user prompt, trimmed until system + user fit in MAX_INPUT_TOKENS: metric labels are dropped
+ * (the system prompt has the legend), then page text and the lowest-share elements are cut.
+ */
+export function userPrompt(payload:DiagnosePayload, kind:LlmKind = payload.tried ? 'reflect' : 'diagnose'): string {
+  const budget = MAX_INPUT_TOKENS - estimateTokens(systemPrompt(kind));
+  const p = {
+    ...payload,
+    metrics: payload.metrics.map(({ id, value, unit, pass }) => ({ id, value, ...(unit ? { unit } : {}), ...(pass === undefined ? {} : { pass }) })),
+    elements: payload.elements.map((e) => ({ ...e, text: e.text?.slice(0, 60) })),
+    pageText: payload.pageText.slice(0, 1200),
+  };
   let s = JSON.stringify(p);
-  while (s.length / 4 > MAX_INPUT_TOKENS - 900 && p.elements.length > 8) {
-    p.elements.pop();
+  while (estimateTokens(s) > budget) {
+    if (p.pageText.length > 400) p.pageText = p.pageText.slice(0, Math.max(400, p.pageText.length - 200));
+    else if (p.elements.length > 8) p.elements.pop();
+    else if (p.tried && p.tried.some((t) => t.reasons.length)) p.tried = p.tried.map((t) => ({ ...t, reasons: t.reasons.slice(0, 1).map((r) => r.slice(0, 80)) }));
+    else break;
     s = JSON.stringify(p);
   }
   return s;
 }
 
-type ChatResult = { content:string; tokensIn:number; tokensOut:number };
+type ChatResult = { content:string; tokensIn:number; tokensOut:number; finishReason?:string };
 class ProviderError extends Error {
   constructor(public status:number, message:string) { super(message); }
 }
 
-async function postJson(url:string, headers:Record<string, string>, body:unknown, fetchImpl:typeof fetch): Promise<Record<string, unknown>> {
+async function postJson(url:string, headers:Record<string, string>, body:unknown, fetchImpl:typeof fetch, timeoutMs:number): Promise<Record<string, unknown>> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), PROVIDER_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
     const text = await res.text();
@@ -93,44 +116,34 @@ async function postJson(url:string, headers:Record<string, string>, body:unknown
     return JSON.parse(text);
   } catch (e) {
     if (e instanceof ProviderError) throw e;
-    if ((e as Error).name === 'AbortError') throw new ProviderError(408, 'timeout after 20 s');
+    if ((e as Error).name === 'AbortError') throw new ProviderError(408, `timeout after ${Math.round(timeoutMs / 1000)} s`);
     throw new ProviderError(0, (e as Error).message);
   } finally {
     clearTimeout(timer);
   }
 }
 
-function groqBody(model:string, messages:unknown[], withReasoningParams:boolean) {
-  const base = { model, messages, temperature: 0.2, max_completion_tokens: 2048, response_format: { type: 'json_object' } };
+export function groqBody(model:string, messages:unknown[], withReasoningParams:boolean) {
+  const base = { model, messages, temperature: 0.2, max_completion_tokens: MAX_COMPLETION_TOKENS, response_format: { type: 'json_object' } };
   if (!withReasoningParams) return base;
-  if (model.startsWith('openai/gpt-oss')) return { ...base, reasoning_effort: 'low', include_reasoning: false };
-  if (model.startsWith('qwen/')) return { ...base, reasoning_effort: 'none', reasoning_format: 'hidden' };
+  if (model.startsWith('openai/gpt-oss')) return { ...base, reasoning_effort: REASONING_EFFORT, include_reasoning: false };
+  if (model.startsWith('qwen/')) return { ...base, reasoning_effort: REASONING_EFFORT, reasoning_format: 'hidden' };
   return base;
 }
 
-async function callGroq(model:string, messages:unknown[], key:string, fetchImpl:typeof fetch): Promise<ChatResult> {
+export async function callGroq(model:string, messages:unknown[], key:string, fetchImpl:typeof fetch, timeoutMs = PROVIDER_TIMEOUT_MS): Promise<ChatResult> {
   const url = 'https://api.groq.com/openai/v1/chat/completions';
   let json:Record<string, unknown>;
   try {
-    json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, true), fetchImpl);
+    json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, true), fetchImpl, timeoutMs);
   } catch (e) {
-    // If Groq rejects a reasoning parameter for this model, retry once without them.
     if (e instanceof ProviderError && e.status === 400 && /reasoning|include_reasoning/i.test(e.message)) {
-      json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, false), fetchImpl);
+      json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, false), fetchImpl, timeoutMs);
     } else throw e;
   }
-  const choice = (json.choices as { message?:{ content?:string } }[]|undefined)?.[0];
+  const choice = (json.choices as { message?:{ content?:string }; finish_reason?:string }[]|undefined)?.[0];
   const usage = json.usage as { prompt_tokens?:number; completion_tokens?:number }|undefined;
-  return { content: choice?.message?.content ?? '', tokensIn: usage?.prompt_tokens ?? 0, tokensOut: usage?.completion_tokens ?? 0 };
-}
-
-async function callCloudflare(env:LlmEnv, messages:unknown[], fetchImpl:typeof fetch): Promise<ChatResult> {
-  const model = env.CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-120b';
-  const url = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`;
-  const json = await postJson(url, { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` }, { model, messages, temperature: 0.2, max_tokens: 2048 }, fetchImpl);
-  const choice = (json.choices as { message?:{ content?:string } }[]|undefined)?.[0];
-  const usage = json.usage as { prompt_tokens?:number; completion_tokens?:number }|undefined;
-  return { content: choice?.message?.content ?? '', tokensIn: usage?.prompt_tokens ?? 0, tokensOut: usage?.completion_tokens ?? 0 };
+  return { content: choice?.message?.content ?? '', tokensIn: usage?.prompt_tokens ?? 0, tokensOut: usage?.completion_tokens ?? 0, finishReason: choice?.finish_reason };
 }
 
 /** Extract the first JSON object from a model reply (tolerates code fences). */
@@ -142,62 +155,71 @@ export function parseJsonObject(text:string): unknown {
   throw new Error('no JSON object in reply');
 }
 
-export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmEnv, fetchImpl:typeof fetch = fetch): Promise<LlmOk|LlmFallback> {
-  const steps:AgentStep[] = [];
-  const messages = [
+export function buildMessages(kind:LlmKind, payload:DiagnosePayload) {
+  return [
     { role: 'system', content: systemPrompt(kind) },
-    { role: 'user', content: userPrompt(payload) },
+    { role: 'user', content: userPrompt(payload, kind) },
   ];
-  const providers:{ name:string; run:() => Promise<ChatResult> }[] = [];
-  if (env.GROQ_API_KEY) for (const m of groqModels(env)) providers.push({ name: m, run: () => callGroq(m, messages, env.GROQ_API_KEY!, fetchImpl) });
-  if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
-    const m = env.CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-120b';
-    providers.push({ name: m, run: () => callCloudflare(env, messages, fetchImpl) });
-  }
-  if (!providers.length) return { fallback: 'offline', reason: 'no LLM configured', steps };
+}
 
+export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmEnv, fetchImpl:typeof fetch = fetch, now:() => number = Date.now): Promise<LlmOk|LlmFallback> {
+  const steps:AgentStep[] = [];
+  if (!env.GROQ_API_KEY) return { fallback: 'offline', reason: 'no LLM configured', steps };
+  const messages = buildMessages(kind, payload);
+  const started = now();
   let lastReason = '';
-  for (const p of providers) {
-    const t0 = Date.now();
+  for (const model of groqModels(env)) {
+    const left = CHAIN_DEADLINE_MS - (now() - started);
+    if (left < 3000) { lastReason = 'LLM time budget used'; break; }
+    const t0 = now();
+    let r:ChatResult;
     try {
-      const r = await p.run();
-      const parsed = LlmOutZ.safeParse(parseJsonObject(r.content));
-      if (!parsed.success) {
-        lastReason = `${p.name} returned invalid JSON`;
-        steps.push({ tool: `llm.${kind}`, summary: `${p.name}: reply failed schema validation, trying next provider`, ms: Date.now() - t0, model: p.name, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
-        continue;
-      }
-      const hypotheses:Hypothesis[] = parsed.data.hypotheses.map((h, i) => ({
-        id: h.id ?? `h${i + 1}`,
-        claim: h.claim,
-        evidenceMetricIds: h.evidenceMetricIds,
-        ops: h.ops.map((o) => ({ opId: o.opId as OpId, targetElId: o.targetElId, ...(o.params ? { params: o.params } : {}) })),
-        kind: h.kind ?? (h.ops.every((o) => o.opId === 'headline_rewrite') ? 'copy' : 'attention'),
-      }));
-      // drop unknown op ids / metric ids here too (logged as steps); the client re-validates targets
-      const unknownOps = hypotheses.flatMap((h) => h.ops.filter((o) => !(OP_IDS as string[]).includes(o.opId)).map((o) => o.opId));
-      const unknownMetrics = hypotheses.flatMap((h) => h.evidenceMetricIds.filter((m) => !(METRIC_IDS as readonly string[]).includes(m)));
-      steps.push({
-        tool: `llm.${kind}`,
-        summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${p.name}${steps.length ? ' (after fallback)' : ''}`,
-        ms: Date.now() - t0,
-        model: p.name,
-        tokensIn: r.tokensIn,
-        tokensOut: r.tokensOut,
-      });
-      if (unknownOps.length || unknownMetrics.length) {
-        steps.push({ tool: 'validate.schema', summary: `Dropped unknown ids: ${[...unknownOps, ...unknownMetrics].slice(0, 5).join(', ')}`, ms: 0 });
-      }
-      const clean = hypotheses
-        .map((h) => ({ ...h, ops: h.ops.filter((o) => (OP_IDS as string[]).includes(o.opId)), evidenceMetricIds: h.evidenceMetricIds.filter((m) => (METRIC_IDS as readonly string[]).includes(m)) }))
-        .filter((h) => h.ops.length && h.evidenceMetricIds.length);
-      return { hypotheses: clean, headlineCandidates: (parsed.data.headlineCandidates ?? []).slice(0, 3), steps };
+      r = await callGroq(model, messages, env.GROQ_API_KEY, fetchImpl, Math.min(PROVIDER_TIMEOUT_MS, left));
     } catch (e) {
       const err = e as ProviderError;
-      lastReason = err.status === 429 ? `${p.name} rate-limited` : `${p.name} failed (${err.status || 'network'})`;
-      steps.push({ tool: `llm.${kind}`, summary: `${lastReason}: trying next provider`, ms: Date.now() - t0 });
+      lastReason = err.status === 429 ? `${model} rate-limited` : `${model} failed (${err.status || 'network'})`;
+      steps.push({ tool: `llm.${kind}`, summary: `${lastReason}: trying the next model`, ms: now() - t0 });
+      continue;
     }
+    const ms = now() - t0;
+    if (r.finishReason === 'length') {
+      lastReason = `${model} reply truncated`;
+      steps.push({ tool: `llm.${kind}`, summary: `${model}: reply cut off at ${MAX_COMPLETION_TOKENS} completion tokens, trying the next model`, ms, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
+      continue;
+    }
+    let parsed:ReturnType<typeof LlmOutZ.safeParse>;
+    try { parsed = LlmOutZ.safeParse(parseJsonObject(r.content)); } catch { parsed = LlmOutZ.safeParse(null); }
+    if (!parsed.success) {
+      lastReason = `${model} returned invalid JSON`;
+      steps.push({ tool: `llm.${kind}`, summary: `${model}: reply failed schema validation, trying the next model`, ms, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
+      continue;
+    }
+    const hypotheses:Hypothesis[] = parsed.data.hypotheses.map((h, i) => ({
+      id: h.id ?? `h${i + 1}`,
+      claim: h.claim,
+      evidenceMetricIds: h.evidenceMetricIds,
+      ops: h.ops.map((o) => ({ opId: o.opId as OpId, targetElId: o.targetElId, ...(o.params ? { params: o.params } : {}) })),
+      kind: h.kind ?? (h.ops.every((o) => o.opId === 'headline_rewrite') ? 'copy' : 'attention'),
+    }));
+    // drop unknown op ids / metric ids here too (logged as steps); the client re-validates targets
+    const unknownOps = hypotheses.flatMap((h) => h.ops.filter((o) => !(OP_IDS as string[]).includes(o.opId)).map((o) => o.opId));
+    const unknownMetrics = hypotheses.flatMap((h) => h.evidenceMetricIds.filter((m) => !(METRIC_IDS as readonly string[]).includes(m)));
+    steps.push({
+      tool: `llm.${kind}`,
+      summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${model}${steps.length ? ' (after fallback)' : ''}`,
+      ms,
+      model,
+      tokensIn: r.tokensIn,
+      tokensOut: r.tokensOut,
+    });
+    if (unknownOps.length || unknownMetrics.length) {
+      steps.push({ tool: 'validate.schema', summary: `Dropped unknown ids: ${[...unknownOps, ...unknownMetrics].slice(0, 5).join(', ')}`, ms: 0 });
+    }
+    const clean = hypotheses
+      .map((h) => ({ ...h, ops: h.ops.filter((o) => (OP_IDS as string[]).includes(o.opId)), evidenceMetricIds: h.evidenceMetricIds.filter((m) => (METRIC_IDS as readonly string[]).includes(m)) }))
+      .filter((h) => h.ops.length && h.evidenceMetricIds.length);
+    return { hypotheses: clean, headlineCandidates: (parsed.data.headlineCandidates ?? []).slice(0, 3), steps };
   }
   const limited = steps.some((s) => /rate-limited/.test(s.summary));
-  return { fallback: 'offline', reason: limited ? 'LLM rate-limited' : lastReason || 'all providers failed', steps };
+  return { fallback: 'offline', reason: limited ? 'LLM rate-limited' : lastReason || 'all models failed', steps };
 }

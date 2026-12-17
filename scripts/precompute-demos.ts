@@ -3,9 +3,15 @@
 // weights as the browser) → agent orchestrator (LLM if GROQ_API_KEY is set, else offline rules) →
 // live variant rendering → re-measure. Every number in run.json is measured, nothing is hand-written.
 //
+// Two recorded sets per page: `run.json` = the LLM path (Groq, if GROQ_API_KEY is in .env.local or the
+// environment) and `run-offline.json` = deterministic offline rules (0 tokens). Without a key only the
+// offline set exists and is written to `run.json`. Captures and agent logs in the bundle say they are
+// recordings: they never claim a live action.
+//
 //   npm run models && npm run precompute            (needs a local Chromium: see README)
+//   npm run precompute -- --offline-only            (skip the LLM set)
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { PNG } from 'pngjs';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +24,7 @@ import { MODEL_INFO } from '../lib/engine/modelFiles';
 import { launchBrowser } from '../lib/server/browser';
 import { capturePage, decodeJpegDataUrl } from '../lib/server/capture';
 import { llmGateway } from '../lib/server/llm';
+import type { AgentStep } from '../lib/contracts';
 import { renderVariants } from '../lib/server/render';
 
 const ROOT = process.cwd();
@@ -58,7 +65,25 @@ function writeJpeg(path:string, dataUrl:string) {
   writeFileSync(path, Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
 }
 
+/** Free tier ≈ 8K tokens/min per model: pause between LLM recordings so each one gets a fresh minute. */
+const LLM_PACE_MS = 65_000;
+const sleep = (ms:number) => new Promise((r) => setTimeout(r, ms));
+
+/** Make a recorded agent log honest when replayed: no live claims, provenance first. */
+function recordedSteps(steps:AgentStep[], recordedAt:string, host:string, slug:string): AgentStep[] {
+  const llm = steps.filter((s) => s.tool.startsWith('llm.') && s.model);
+  const tokens = llm.reduce((a, s) => a + (s.tokensIn ?? 0) + (s.tokensOut ?? 0), 0);
+  const head:AgentStep = {
+    tool: 'replay.load',
+    summary: `Loaded recorded agent run (${recordedAt}${llm.length ? `; ${llm.length} LLM call(s), ${tokens} tokens at recording time` : '; offline rules, 0 tokens'}): replaying the log, no live LLM, browser or model calls`,
+    ms: 0,
+  };
+  return [head, ...steps.map((s) => ({ ...s, summary: s.summary.replace(host, `${slug} demo site`).replace(/on the live page/g, 'on the demo page') }))];
+}
+
 async function main() {
+  if (existsSync('.env.local')) process.loadEnvFile('.env.local');
+  const offlineOnly = process.argv.includes('--offline-only');
   const ort = (await import('onnxruntime-web/wasm')) as unknown as OrtLike;
   ort.env.wasm.numThreads = 1;
   const sessions = new Map<DurationS, { session:OrtSessionLike; version:string }>();
@@ -90,7 +115,9 @@ async function main() {
   // our own demo pages on a local static server: the egress guard (which blocks loopback) is off here only
   const browser = await launchBrowser({ egressGuard: false });
   const env = process.env;
-  console.log(`[precompute] static server on :${port}; LLM: ${env.GROQ_API_KEY ? 'Groq' : 'none (offline rules)'}`);
+  const withLlm = !!env.GROQ_API_KEY && !offlineOnly;
+  console.log(`[precompute] static server on :${port}; sets: ${withLlm ? 'llm (Groq) + offline' : 'offline only'}${env.GROQ_API_KEY ? '' : ' (no GROQ_API_KEY)'}`);
+  let lastLlmAt = 0;
 
   try {
     for (const demo of DEMOS) {
@@ -101,7 +128,6 @@ async function main() {
       const cap = await capturePage(siteUrl, { allowPrivate: true, browser });
       const ctaElId = cap.ctaCandidates[0] ?? cap.elements.desktop.find((e) => e.role === 'cta_primary')?.id;
       if (!ctaElId) throw new Error(`${demo.slug}: no CTA found`);
-      cap.notes = cap.notes.map((n) => n.replace(`127.0.0.1:${port}`, `${demo.slug} demo site`));
 
       // perception for every viewport × duration
       const perception = { desktop: {}, mobile: {} } as DemoRun['perception'];
@@ -117,52 +143,79 @@ async function main() {
         }
       }
 
-      // agent run (recorded)
-      const deps:AgentDeps = {
-        llm: (kind, payload) => llmGateway(kind, payload, env),
-        render: async (req) => renderVariants({ ...req, url: siteUrl }, { allowPrivate: true, browser }),
-        perceive,
-      };
+      // capture: the bundle replays a recording (no "Resolving URL / HTTP 200" claims)
+      const recordedAt = new Date().toISOString();
+      const host = `127.0.0.1:${port}`;
+      cap.notes = [
+        `Loaded recorded capture (${recordedAt})`,
+        `Recorded capture: ${cap.elements.desktop.length} desktop and ${cap.elements.mobile.length} mobile elements, desktop 1440×900 and mobile 390×844 first screens`,
+      ];
       const goal = { action: demo.action, audience: 'cold_ad' as const, ctaElId, source: 'demo' as const, url: siteUrl, baseline: demo.baseline, dailyVisitors: demo.daily };
-      const { result, variantPerceptions } = await runAgent(
-        { goal, capture: cap, baseline: live['desktop-1'], onStep: (s) => console.log(`[${demo.slug}]   ${s.tool.padEnd(18)} ${String(s.ms).padStart(6)}ms  ${s.summary}`) },
-        deps,
-      );
+      const sets:('llm'|'offline')[] = withLlm ? ['llm', 'offline'] : ['offline'];
+      const fileOf = (set:'llm'|'offline') => (set === 'offline' && withLlm ? 'run-offline.json' : 'run.json');
+      const recordedSets = withLlm
+        ? { llm: `/demo/${demo.slug}/run.json`, offline: `/demo/${demo.slug}/run-offline.json` }
+        : { offline: `/demo/${demo.slug}/run.json` };
+      // the agent only needs the shot sizes; images are written once, before the sets
+      const shotsOut = cap.shots.map((sh) => {
+        writeJpeg(join(outDir, `${sh.viewport}.jpg`), sh.dataUrl);
+        return { ...sh, dataUrl: `/demo/${demo.slug}/${sh.viewport}.jpg` };
+      });
 
-      // externalise images
-      const variantPerception:Record<string, PerceptionWire> = {};
-      for (const v of result.variants) {
-        if (v.shot) {
-          writeJpeg(join(outDir, `${v.id}.jpg`), v.shot.dataUrl);
-          v.shot = { ...v.shot, dataUrl: `/demo/${demo.slug}/${v.id}.jpg` };
+      // a stale LLM-era offline file must not outlive a run without a key
+      if (!withLlm && existsSync(join(outDir, 'run-offline.json'))) unlinkSync(join(outDir, 'run-offline.json'));
+      for (const set of sets) {
+        if (set === 'llm' && lastLlmAt && Date.now() - lastLlmAt < LLM_PACE_MS) {
+          const wait = LLM_PACE_MS - (Date.now() - lastLlmAt);
+          console.log(`[${demo.slug}] pacing ${Math.round(wait / 1000)} s for the free-tier token-per-minute limit`);
+          await sleep(wait);
         }
-        const vp = variantPerceptions[v.id];
-        if (vp) variantPerception[v.id] = toWire(vp, join(outDir, `map-${v.id}.png`), `/demo/${demo.slug}/map-${v.id}.png`);
-      }
-      for (const s of cap.shots) {
-        writeJpeg(join(outDir, `${s.viewport}.jpg`), s.dataUrl);
-        s.dataUrl = `/demo/${demo.slug}/${s.viewport}.jpg`;
-      }
-      for (const st of result.steps) st.summary = st.summary.replace(`127.0.0.1:${port}`, `${demo.slug} demo site`);
+        const deps:AgentDeps = {
+          llm: set === 'llm'
+            ? (kind, payload) => llmGateway(kind, payload, env)
+            : async () => ({ fallback: 'offline', reason: 'offline-rules recording, no LLM by design', steps: [] }),
+          render: async (req) => renderVariants({ ...req, url: siteUrl }, { allowPrivate: true, browser }),
+          perceive,
+        };
+        const { result, variantPerceptions } = await runAgent(
+          { goal, capture: cap, baseline: live['desktop-1'], onStep: (st) => console.log(`[${demo.slug}:${set}] ${st.tool.padEnd(18)} ${String(st.ms).padStart(6)}ms  ${st.summary}`) },
+          deps,
+        );
+        if (set === 'llm') lastLlmAt = Date.now();
 
-      const generatedAt = new Date().toISOString();
-      result.replay = replayInfoFrom(result, generatedAt);
-      const run:DemoRun = {
-        version: 'eyeline-demo/1',
-        slug: demo.slug,
-        title: demo.title,
-        blurb: demo.blurb,
-        sitePath: `/demo-sites/${demo.slug}/`,
-        generatedAt,
-        capture: cap,
-        suggestedGoal: { action: demo.action, audience: 'cold_ad', ctaElId, baseline: demo.baseline, dailyVisitors: demo.daily },
-        perception,
-        agent: result,
-        variantPerception,
-        models: { attention: attentionModel },
-      };
-      writeFileSync(join(outDir, 'run.json'), JSON.stringify(run));
-      console.log(`[${demo.slug}] wrote public/demo/${demo.slug}/run.json (${(JSON.stringify(run).length / 1024).toFixed(0)} KB), ${result.variants.length} variants, ${result.scores.length} scored`);
+        // externalise variant images (offline set gets its own file names when both sets exist)
+        const prefix = set === 'offline' && withLlm ? 'offline-' : '';
+        const variantPerception:Record<string, PerceptionWire> = {};
+        for (const v of result.variants) {
+          if (v.shot) {
+            writeJpeg(join(outDir, `${prefix}${v.id}.jpg`), v.shot.dataUrl);
+            v.shot = { ...v.shot, dataUrl: `/demo/${demo.slug}/${prefix}${v.id}.jpg` };
+          }
+          const vp = variantPerceptions[v.id];
+          if (vp) variantPerception[v.id] = toWire(vp, join(outDir, `map-${prefix}${v.id}.png`), `/demo/${demo.slug}/map-${prefix}${v.id}.png`);
+        }
+        result.replay = replayInfoFrom(result, recordedAt);
+        result.steps = recordedSteps(result.steps, recordedAt, host, demo.slug);
+        const run:DemoRun = {
+          version: 'eyeline-demo/1',
+          slug: demo.slug,
+          title: demo.title,
+          blurb: demo.blurb,
+          sitePath: `/demo-sites/${demo.slug}/`,
+          generatedAt: recordedAt,
+          capture: { ...cap, shots: shotsOut },
+          suggestedGoal: { action: demo.action, audience: 'cold_ad', ctaElId, baseline: demo.baseline, dailyVisitors: demo.daily },
+          perception,
+          agent: result,
+          variantPerception,
+          models: { attention: attentionModel },
+          recordedSets,
+        };
+        const file = fileOf(set);
+        writeFileSync(join(outDir, file), JSON.stringify(run));
+        const r = result.replay;
+        console.log(`[${demo.slug}:${set}] wrote public/demo/${demo.slug}/${file} (${(JSON.stringify(run).length / 1024).toFixed(0)} KB): ${result.variants.length} variants, ${result.scores.length} scored, mode ${r.mode}, ${r.llmCalls} LLM call(s) [${r.models.join(', ') || '-'}], tokens ${r.promptTokens} in / ${r.completionTokens} out, LLM ${r.llmLatencyMs} ms`);
+      }
     }
   } finally {
     await browser.close().catch(() => {});

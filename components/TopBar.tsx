@@ -52,7 +52,7 @@ export function TopBar({
       ? 'offline rules (rate-limited)'
       : 'offline rules'
     : hud.model === '—'
-      ? 'gpt-oss-120b'
+      ? 'no LLM call yet'
       : hud.model;
 
   return (

@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import type { AgentStep } from '@/lib/contracts';
 import { ATTENTION_MODEL_LABEL } from '@/lib/engine/modelFiles';
-import { MODEL_CARD } from '@/lib/modelCard';
+import { LLM_DISCLOSURE, MODEL_CARD } from '@/lib/modelCard';
 import type { HudSummary, StepIndex } from './types';
 import { IconCpu, IconInfo, IconShield, IconX } from './Icons';
 
@@ -140,18 +140,16 @@ export function AiDisclosureModal({
               <td className="px-3.5 py-2.5 font-mono text-emerald-400">0 tokens · €0.00</td>
             </tr>
             <tr>
-              <td className="px-3.5 py-2.5 font-mono text-zinc-100">openai/gpt-oss-120b</td>
-              <td className="px-3.5 py-2.5">Groq (free tier, server-proxied)</td>
-              <td className="px-3.5 py-2.5">Diagnose &amp; reflect (hypothesis selection)</td>
-              <td className="px-3.5 py-2.5 font-mono">≤ 2 calls</td>
-            </tr>
-            <tr>
               <td className="px-3.5 py-2.5 font-mono text-zinc-100">
-                gpt-oss-20b → qwen3.8-27b → Workers AI
+                {LLM_DISCLOSURE.models.length ? LLM_DISCLOSURE.models.join(' → ') : 'LLM (Groq free tier)'}
               </td>
-              <td className="px-3.5 py-2.5">Groq / Cloudflare free fallbacks</td>
-              <td className="px-3.5 py-2.5">Automatic fallback on rate limit or error</td>
-              <td className="px-3.5 py-2.5 text-zinc-400">On error only</td>
+              <td className="px-3.5 py-2.5">
+                {LLM_DISCLOSURE.models.length
+                  ? `${LLM_DISCLOSURE.provider}; verified ${LLM_DISCLOSURE.verifiedAt?.slice(0, 10)}`
+                  : 'No LLM model verified in this build: runs use the offline rules'}
+              </td>
+              <td className="px-3.5 py-2.5">Diagnose &amp; reflect (hypothesis selection); next model on rate limit or error</td>
+              <td className="px-3.5 py-2.5 font-mono">≤ 2 calls</td>
             </tr>
             <tr>
               <td className="px-3.5 py-2.5 font-medium text-zinc-100">Deterministic offline rules</td>

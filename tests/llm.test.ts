@@ -1,7 +1,7 @@
 // LLM gateway: fallback chain, 429 handling, reasoning-param retry, schema validation, offline fallback.
 import { describe, expect, it } from 'vitest';
 import type { DiagnosePayload } from '@/lib/contracts';
-import { llmGateway, userPrompt, MAX_INPUT_TOKENS } from '@/lib/server/llm';
+import { estimateTokens, llmGateway, systemPrompt, userPrompt, MAX_INPUT_TOKENS, MAX_COMPLETION_TOKENS } from '@/lib/server/llm';
 import { sanitizeHypotheses } from '@/lib/agent/run';
 
 const payload:DiagnosePayload = {
@@ -35,7 +35,10 @@ describe('llmGateway', () => {
     const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'k' }, fetchMock);
     expect('hypotheses' in r).toBe(true);
     if (!('hypotheses' in r)) return;
-    expect(bodies[0]).toMatchObject({ model: 'openai/gpt-oss-120b', reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 2048, response_format: { type: 'json_object' } });
+    expect(bodies[0]).toMatchObject({ model: 'openai/gpt-oss-120b', reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 1500, response_format: { type: 'json_object' } });
+    expect(MAX_COMPLETION_TOKENS).toBe(1500);
+    // a 429 moves on immediately: the very next request is the next model
+    expect(bodies.map((b) => b.model)).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
     expect(bodies[0]).not.toHaveProperty('reasoning_format');
     const ok = r.steps.find((s) => s.model === 'openai/gpt-oss-20b')!;
     expect(ok).toMatchObject({ tokensIn: 900, tokensOut: 300 });
@@ -54,7 +57,7 @@ describe('llmGateway', () => {
       return reply(good);
     }) as unknown as typeof fetch;
     const r = await llmGateway('reflect', payload, { GROQ_API_KEY: 'k', GROQ_MODELS: 'qwen/qwen3.8-27b' }, fetchMock);
-    expect(bodies[0]).toMatchObject({ reasoning_format: 'hidden', reasoning_effort: 'none' });
+    expect(bodies[0]).toMatchObject({ reasoning_format: 'hidden', reasoning_effort: 'low' });
     expect(bodies[1]).not.toHaveProperty('reasoning_effort');
     expect('hypotheses' in r).toBe(true);
   });
@@ -65,9 +68,36 @@ describe('llmGateway', () => {
     expect(r).toMatchObject({ fallback: 'offline' });
   });
 
-  it('keeps the prompt under the input token budget', () => {
+  it('keeps system + user prompt under ≈ 2,000 tokens (conservative 3 chars/token)', () => {
     const big = { ...payload, elements: Array.from({ length: 40 }, (_, i) => ({ id: `e${i}`, role: 'other' as const, text: 'x'.repeat(80), share: 1, rank: i, bbox: [0, 0, 10, 10] as [number, number, number, number] })), pageText: 'y'.repeat(5000) };
-    expect(userPrompt(big).length / 4).toBeLessThan(MAX_INPUT_TOKENS);
+    expect(MAX_INPUT_TOKENS).toBe(2000);
+    for (const kind of ['diagnose', 'reflect'] as const) {
+      expect(estimateTokens(systemPrompt(kind)) + estimateTokens(userPrompt(big, kind))).toBeLessThanOrEqual(MAX_INPUT_TOKENS);
+    }
+  });
+
+  it('a reply cut off at the completion cap counts as invalid and moves to the next model', async () => {
+    const seen:string[] = [];
+    const fetchMock = (async (_url:string, init:RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      seen.push(body.model);
+      if (body.model === 'openai/gpt-oss-120b') return new Response(JSON.stringify({ choices: [{ message: { content: '{"hypotheses":[{"claim":"tru' }, finish_reason: 'length' }], usage: { prompt_tokens: 1700, completion_tokens: 1500 } }), { status: 200 });
+      return reply(good);
+    }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'k' }, fetchMock);
+    expect(seen).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    expect(r.steps[0]).toMatchObject({ model: 'openai/gpt-oss-120b', tokensIn: 1700, tokensOut: 1500 });
+    expect(r.steps[0].summary).toMatch(/cut off/);
+    expect('hypotheses' in r).toBe(true);
+  });
+
+  it('never calls Cloudflare (or anything but Groq), even if Cloudflare env vars are present', async () => {
+    const urls:string[] = [];
+    const fetchMock = (async (url:string) => { urls.push(url); return new Response('rate limited', { status: 429 }); }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'k', CLOUDFLARE_ACCOUNT_ID: 'a', CLOUDFLARE_API_TOKEN: 't' }, fetchMock);
+    expect(urls).toHaveLength(3);
+    expect(urls.every((u) => u.startsWith('https://api.groq.com/'))).toBe(true);
+    expect(r).toMatchObject({ fallback: 'offline', reason: 'LLM rate-limited' });
   });
 });
 
