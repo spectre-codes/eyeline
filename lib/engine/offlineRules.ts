@@ -35,6 +35,8 @@ export type DiagnoseInput = {
   /** ops already tried in round 1 (reflection round picks different ones) */
   tried?:Op[];
   round?:1|2;
+  /** false for uploads: no element roles, so no safe declutter target (see guardrails) */
+  allowDeclutter?:boolean;
   /** first-screen size in px (default desktop 1440×900) */
   screen?:{ w:number; h:number };
 };
@@ -42,6 +44,7 @@ export type DiagnoseInput = {
 const fmt = (v:number|undefined, unit = '%') => (v === undefined ? 'n/a' : `${v}${unit}`);
 
 function declutterTargets(input:DiagnoseInput, exclude:Set<string>): El[] {
+  if (input.allowDeclutter === false) return [];
   const byId = new Map(input.elements.map((e) => [e.id, e]));
   // same policy the guardrail enforces on every variant (secondary elements only, never the CTA)
   return input.perception.elShares

@@ -114,6 +114,8 @@ export type DiagnosePayload = {
   palette:string[];
   /** CTA share ÷ CTA area share on the original (1.0 = attention-neutral) */
   ctaFairShare?:number;
+  /** ops not available for this page (uploads: declutter_above_fold, no element roles) */
+  disabledOps?:OpId[];
   /** reflect only: what round 1 tried and how it scored */
   tried?:{ variantId:string; ops:Op[]; status:Variant['status']; reasons:string[]; deltas?:Record<string,number> }[];
 };

@@ -18,6 +18,7 @@ const Payload = z.object({
   pageText: z.string().max(3000),
   palette: z.array(z.string().max(30)).max(10),
   ctaFairShare: z.number().optional(),
+  disabledOps: z.array(z.string().max(40)).max(12).optional(),
   tried: z.array(z.object({
     variantId: z.string(), ops: z.array(z.object({ opId: z.string(), targetElId: z.string(), params: z.record(z.string(), z.union([z.string(), z.number()])).optional() })),
     status: z.enum(['ok', 'rejected', 'render_failed']), reasons: z.array(z.string()), deltas: z.record(z.string(), z.number()).optional(),

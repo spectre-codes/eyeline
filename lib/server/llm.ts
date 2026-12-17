@@ -63,9 +63,9 @@ export const LlmOutZ = z.object({
   headlineCandidates: z.array(z.string().max(160)).max(5).optional(),
 });
 
-const OP_DOC = (OP_IDS as OpId[]).map((o) => `- ${o}: ${OP_LABELS[o]}${o === 'headline_rewrite' ? ' (copy op; params.to = the new headline)' : ''}`).join('\n');
+const opDoc = (disabled:readonly string[]) => (OP_IDS as OpId[]).filter((o) => !disabled.includes(o)).map((o) => `- ${o}: ${OP_LABELS[o]}${o === 'headline_rewrite' ? ' (copy op; params.to = the new headline)' : ''}`).join('\n');
 
-export function systemPrompt(kind:LlmKind): string {
+export function systemPrompt(kind:LlmKind, disabledOps:readonly string[] = []): string {
   return [
     'You are EYELINE, a careful landing-page attention analyst. A pixel-level attention model (trained on real eye-tracking of user interfaces) measured where first-time visitors look in the first second. Turn the measurements into testable hypotheses.',
     'Metrics: M1 CTA share of attention (%), M2 CTA rank by attention density, M3 headline share (%), M4 attention leak to nav/logos/hero media/other (%), M5 CTA text contrast (:1, pass = WCAG AA), M6 mobile tap target (px), M7 elements above the fold. Input field ctaFairShare is the CTA\'s fair share: its attention share ÷ its share of the screen area (1.0 = the attention its size alone earns). Element share is %.',
@@ -73,7 +73,8 @@ export function systemPrompt(kind:LlmKind): string {
     '- Return ONLY a JSON object: {"hypotheses":[{"claim":string,"evidenceMetricIds":string[],"ops":[{"opId":string,"targetElId":string,"params"?:object}],"kind":"attention"|"copy"}],"headlineCandidates":string[]}',
     `- At most 3 hypotheses, each with 1 to 3 ops. evidenceMetricIds from: ${METRIC_IDS.join(', ')}.`,
     '- targetElId must be one of the element ids given. Never invent ids.',
-    `- opId must be one of:\n${OP_DOC}`,
+    `- opId must be one of:\n${opDoc(disabledOps)}`,
+    ...(disabledOps.length ? [`- Not available for this page: ${disabledOps.join(', ')}.`] : []),
     '- kind "attention" hypotheses use only attention ops. kind "copy" hypotheses use only headline_rewrite.',
     '- Copy: at most 12 words; only facts, numbers and names from the page text; no urgency or scarcity ("hurry", "limited time", "only N left", "act now", "last chance"); no ALL CAPS.',
     '- Claims cite the measured numbers, briefly. Never promise conversion lifts: attention is not conversion.',
@@ -90,9 +91,10 @@ export function systemPrompt(kind:LlmKind): string {
  * (the system prompt has the legend), then page text and the lowest-share elements are cut.
  */
 export function userPrompt(payload:DiagnosePayload, kind:LlmKind = payload.tried ? 'reflect' : 'diagnose'): string {
-  const budget = MAX_INPUT_TOKENS - estimateTokens(systemPrompt(kind));
+  const budget = MAX_INPUT_TOKENS - estimateTokens(systemPrompt(kind, payload.disabledOps));
+  const { disabledOps: _off, ...rest } = payload; // stated in the system prompt
   const p = {
-    ...payload,
+    ...rest,
     metrics: payload.metrics.map(({ id, value, unit, pass }) => ({ id, value, ...(unit ? { unit } : {}), ...(pass === undefined ? {} : { pass }) })),
     elements: payload.elements.map((e) => ({ ...e, text: e.text?.slice(0, 60) })),
     pageText: payload.pageText.slice(0, 1200),
@@ -202,7 +204,7 @@ export function parseJsonObject(text:string): unknown {
 
 export function buildMessages(kind:LlmKind, payload:DiagnosePayload) {
   return [
-    { role: 'system', content: systemPrompt(kind) },
+    { role: 'system', content: systemPrompt(kind, payload.disabledOps) },
     { role: 'user', content: userPrompt(payload, kind) },
   ];
 }

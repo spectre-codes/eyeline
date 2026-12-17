@@ -83,6 +83,8 @@ export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): Diagn
     pageText: input.capture.pageText.slice(0, 1500),
     palette: input.capture.palette.slice(0, 8),
     ...(shot ? { ctaFairShare: Math.round(fairShareOf(ctaRow, shot.width, shot.height) * 1000) / 1000 } : {}),
+    // uploads: no element roles → no safe declutter target (guardrails.UPLOAD_DECLUTTER_OFF)
+    ...(input.goal.source === 'upload' ? { disabledOps: ['declutter_above_fold' as const] } : {}),
   };
 }
 
@@ -171,7 +173,7 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
     }
     const t2 = now();
     const shot = input.capture.shots.find((x) => x.viewport === viewport);
-    const hyps = offlineDiagnose({ perception: input.baseline, elements, ctaElId: input.goal.ctaElId, round, tried: tried.flatMap((v) => v.ops), screen: shot ? { w: shot.width, h: shot.height } : undefined })
+    const hyps = offlineDiagnose({ perception: input.baseline, elements, ctaElId: input.goal.ctaElId, round, tried: tried.flatMap((v) => v.ops), allowDeclutter: input.goal.source !== 'upload', screen: shot ? { w: shot.width, h: shot.height } : undefined })
       .map((h, i) => ({ ...h, id: `${prefix}${i + 1}` }));
     emit({ tool: `rules.${kind}`, summary: `${hyps.length} hypothes${hyps.length === 1 ? 'is' : 'es'} from deterministic rules (0 tokens)`, ms: Math.round(now() - t2) });
     return hyps;
@@ -195,7 +197,7 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
     const built = hyps.map((h) => {
       const v = buildVariant(`v${nextVariant++}`, h.ops, opCtx);
       variantHypothesis[v.id] = h.id;
-      return { built: v, guarded: withGuard(v, preRenderGuard(v, input.capture.palette, input.capture.pageText, { elements, ctaElId: input.goal.ctaElId })) };
+      return { built: v, guarded: withGuard(v, preRenderGuard(v, input.capture.palette, input.capture.pageText, { elements, ctaElId: input.goal.ctaElId, upload: input.goal.source === 'upload' })) };
     });
     const rejected = built.filter((b) => b.guarded.status === 'rejected');
     emit({

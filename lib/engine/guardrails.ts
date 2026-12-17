@@ -41,12 +41,20 @@ export function declutterBlock(target:El|undefined, elements:El[], ctaElId:strin
   return null;
 }
 
-export function checkDeclutter(v:Pick<Variant, 'ops'>, elements:El[], ctaElId:string): GuardResult {
+/** Uploads have no DOM, so no element roles: a block could be the headline. Declutter is off there. */
+export const UPLOAD_DECLUTTER_OFF = 'uploads have no element roles, so a hidden block could be the headline or the CTA: declutter is disabled for uploads';
+
+export function checkDeclutter(v:Pick<Variant, 'ops'>, elements:El[], ctaElId:string, opts:{ upload?:boolean } = {}): GuardResult {
   const reasons:string[] = [];
   const checks:GuardCheck[] = [];
   for (const o of v.ops.filter((op) => op.opId === 'declutter_above_fold')) {
     const el = elements.find((e) => e.id === o.targetElId);
     const text = el?.text?.trim() ? ` "${el.text.trim().slice(0, 40)}"` : '';
+    if (opts.upload) {
+      checks.push({ check: 'declutter_target', target: el ? `block ${el.id}` : o.targetElId, value: null, limit: null, result: 'fail', detail: UPLOAD_DECLUTTER_OFF });
+      reasons.push('declutter is disabled for uploads (element roles unknown)');
+      continue;
+    }
     const blocked = declutterBlock(el, elements, ctaElId);
     checks.push({
       check: 'declutter_target', target: el ? `${roleName(el.role)}${text}` : o.targetElId, value: null, limit: null,
@@ -192,7 +200,7 @@ export function checkCopy(text:string, pageText:string, maxWords = MAX_HEADLINE_
 const NO_COPY = 'style-only variant: no new copy to check';
 
 /** Pre-render checks (a–d, f) for a whole variant. Mutates nothing; returns the verdict. */
-export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, palette:string[], pageText:string, page?:{ elements:El[]; ctaElId:string }): GuardResult {
+export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, palette:string[], pageText:string, page?:{ elements:El[]; ctaElId:string; upload?:boolean }): GuardResult {
   const style = checkStyle(v.styleChanges ?? [], palette);
   const reasons = [...style.reasons];
   const checks = [...style.checks];
@@ -211,7 +219,7 @@ export function preRenderGuard(v:Variant & { styleChanges?:StyleChange[] }, pale
     );
   }
   if (page) {
-    const d = checkDeclutter(v, page.elements, page.ctaElId);
+    const d = checkDeclutter(v, page.elements, page.ctaElId, { upload: page.upload });
     reasons.push(...d.reasons);
     checks.push(...d.checks);
   }

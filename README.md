@@ -117,12 +117,14 @@ import { newSession, lockBet, perceiveAfterLock, revealBet, reasonQuality, abPla
 import { heatmapRGBA } from '@/lib/engine/perceive';             // RGBA overlay for a <canvas> (mapW × mapH)
 import { topRegionMask, explainBet } from '@/lib/engine/bet';
 import { sampleSize } from '@/lib/engine/stats';                 // S7 A/B plan
-import { detectBlocks, elementFromBox, paletteFromImage } from '@/lib/engine/imageElements'; // upload flow
+import { uploadElements, elementFromBox, paletteFromImage } from '@/lib/engine/imageElements'; // upload flow
 ```
 
 Notes for the screens:
 - **Integrity:** call the model through `perceiveAfterLock(session, () => perceive(...))`. It throws if the bet isn't locked.
-- **Uploads:** decode the image to a canvas. Use `detectBlocks()` to propose boxes, then let the user draw or confirm the CTA with `elementFromBox()`. Upload runs have no `/api/render`. The agent returns a CSS patch and a `render.skip` step explaining why.
+- **Uploads:** decode the image to a canvas. `uploadElements(img)` returns the layout blocks and `ctaElId`: the CTA it pre-selected, or `null` when nothing looks like a button. With `null`, ask the user to draw the CTA box (`elementFromBox()`); never fall back to the first block. Upload runs have no `/api/render`. The agent returns a CSS patch and a `render.skip` step explaining why.
+- **Upload CTA auto-pick** (`BUTTON_RULE` in `lib/engine/imageElements.ts`): a box is button-like when it is 28–90 px tall, 40–480 px wide, at least 1.8× wider than tall, narrower than 90% of the screenshot, and under 3% of the screen area (of a 1440×900 screen for smaller phone shots). It must also be mostly one solid fill with a label on it, and stand out from the ring around it (contrast ≥ 2:1 or ΔE2000 ≥ 30). Candidates are solid-fill regions and layout blocks. The largest × most contrasting one wins. On our screenshots it finds Ledgerly's, Pulse's and linear.app's CTAs within a few pixels. It finds none on Brewly (a ghost button, contrast 1:1 with its surroundings) or on example.com (a text link): the user draws the box there.
+- **No declutter on uploads:** a screenshot has no element roles, so the guardrail cannot tell whether a block is the headline. `declutter_above_fold` is disabled for uploads. The LLM is told it is not available, the offline rules never propose it, and the guardrail rejects it.
 - **Errors:** every API error is `{error_code, message}`. `blocked_by_site` means: offer the screenshot upload. Never retry around a bot check.
 - **Text equivalent of the heatmap:** `perception.elShares` (share, density rank) per element.
 
@@ -255,7 +257,7 @@ When a model fails, the agent log names the reason: the HTTP status, Groq's erro
 - Weaker on dense dashboards, heavy animation and non-Latin scripts. The eye-tracking data comes from a limited participant pool, and attention can differ by culture, device and reading direction.
 - **Element detection** is heuristic:
   - Live pages use a DOM pass: headline, CTA ranking, nav, logo, hero media, social proof, badges.
-  - Uploads use a block detector; the user confirms the CTA.
+  - Uploads use a block detector. The CTA is pre-selected only when a box looks like a button; otherwise the user draws it. Declutter is off for uploads.
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
 - The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.

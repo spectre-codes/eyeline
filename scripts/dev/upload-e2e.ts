@@ -1,5 +1,6 @@
-// Upload path end-to-end: capture exactly as EyelineApp builds it (detectBlocks + elementFromBox,
-// default CTA = ctaCandidates[0]), perception with the Node model, LLM through the running /api/llm.
+// Upload path end-to-end: capture as the app builds it (uploadElements: layout blocks + auto-picked
+// CTA), perception with the Node model, LLM through the running /api/llm (npx next start -p 3999).
+// usage: npx tsx scripts/dev/upload-e2e.ts <demo slug> [auto|element id]
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 const ROOT = process.cwd();
@@ -9,13 +10,12 @@ import { createSession, predictMap, sha256Hex, modelVersionString, type OrtLike 
 import { buildPerception } from '../../lib/engine/perceive';
 import { MODEL_INFO } from '../../lib/engine/modelFiles';
 import { decodeJpegDataUrl } from '../../lib/server/capture';
-import { detectBlocks, elementFromBox, paletteFromImage } from '../../lib/engine/imageElements';
-import * as uploadCta from '../../lib/engine/imageElements';
+import { paletteFromImage, uploadElements } from '../../lib/engine/imageElements';
 
 async function main() {
   const base = process.env.BASE ?? 'http://localhost:3999';
   const slug = process.argv[2] ?? 'brewly';
-  const ctaArg = process.argv[3]; // 'auto' (the app's old default b1), 'pick' (pickUploadCta), or a block id
+  const ctaArg = process.argv[3] ?? 'auto'; // 'auto' = the app's auto-pick (uploadElements), or an element id
   const ort = (await import('onnxruntime-web/wasm')) as unknown as OrtLike; ort.env.wasm.numThreads = 1;
   const sessions = new Map<DurationS, { session:any; version:string }>();
   for (const d of [1, 3] as DurationS[]) {
@@ -24,10 +24,10 @@ async function main() {
   }
   const dataUrl = 'data:image/jpeg;base64,' + readFileSync(join(ROOT, 'public/demo', slug, 'desktop.jpg')).toString('base64');
   const img = decodeJpegDataUrl(dataUrl);
-  const blocks = detectBlocks(img, { maxBlocks: 36 }).map((b) => elementFromBox(img, b.id, b.role, b.bbox));
-  const picked = ctaArg === 'pick' ? (uploadCta as any).pickUploadCta?.(img, blocks) ?? null : null;
-  const ctaElId = ctaArg === 'pick' ? (picked ?? '') : ctaArg && ctaArg !== 'auto' ? ctaArg : blocks[0]?.id ?? '';
-  console.log(`[upload] ${slug}: ${img.width}x${img.height}, ${blocks.length} blocks; CTA ${ctaElId || '(none)'} ${blocks.find((b) => b.id === ctaElId)?.bbox.join('x') ?? ''}`);
+  const up = uploadElements(img, { maxBlocks: 36 });
+  const blocks = up.elements;
+  const ctaElId = ctaArg === 'auto' ? up.ctaElId ?? '' : ctaArg;
+  console.log(`[upload] ${slug}: ${img.width}x${img.height}, ${blocks.length} elements; ${up.note}; CTA ${ctaElId || '(none: the UI asks the founder to draw it)'} ${blocks.find((b) => b.id === ctaElId)?.bbox.join('x') ?? ''}`);
   if (!ctaElId) return;
   const capture:CaptureOut = { runId: 'upload-e2e', shots: [{ viewport: 'desktop', width: img.width, height: img.height, dataUrl }], elements: { desktop: blocks, mobile: [] }, ctaCandidates: [ctaElId], pageText: '', palette: paletteFromImage(img, 6), notes: [] };
   const perceive = async (shot:Shot, ctx:{ durationS:DurationS; viewport:Viewport; elements:El[]; ctaElId:string; mobileElements?:El[] }) => {
