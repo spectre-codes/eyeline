@@ -47,6 +47,15 @@ describe('claims.check: numbers in claims must match the measurements', () => {
     expect(checkClaimNumbers('v2 raised the CTA share by 14% relative', poolR).unmatched).toEqual([]);
     expect(checkClaimNumbers('The CTA gets 14% of attention', poolR.filter((x) => x.label !== 'M1' && x.label !== 'CTA share')).unmatched).toEqual(['14%']);
   });
+  it('change wording must sit next to the number (recorded Brewly r1: "14 %" is the ×100 slip, not v3\'s +13.7%)', () => {
+    const r = checkClaimNumbers('The CTA gets only 14 % of attention while 42 % leaks to the hero image and navigation, so reducing distraction above the fold should lift its fair share.', poolR);
+    expect(r.corrections).toEqual(['14 % → 0.142% (M1)']);
+    expect(r.unmatched).toEqual([]);
+    // change wording next to the number still allows a tried variant's change
+    expect(checkClaimNumbers('Muting the hero lifted CTA attention by 14% relative in v2', poolR).unmatched).toEqual([]);
+    expect(checkClaimNumbers('v2 gained 14 % relative', poolR).corrections).toEqual([]);
+  });
+
   it('leak wording is about M4 even when "hero" is nearer (linear.app: M4 10.45%, hero 35.2%)', () => {
     const lin = measuredPool({ ...payload, metrics: payload.metrics.map((m) => (m.id === 'M4' ? { ...m, value: 10.45 } : m)), elements: payload.elements.map((e) => (e.id === 'hero' ? { ...e, share: 35.2 } : e)) });
     for (const ok of [

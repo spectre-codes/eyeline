@@ -128,7 +128,11 @@ export function checkClaimNumbers(claim:string, pool:Measured[]): ClaimResult {
     const start = m.index!, end = start + token.length;
     const { before, clause } = clauseAround(masked, start, end);
     const subjects = subjectsOf(before, masked.slice(end, end + 30), clause);
-    const changeTalk = CHANGE_RE.test(clause);
+    // a tried variant's change counts only when change wording sits next to the number: "should lift
+    // its fair share" at the end of a sentence does not make "gets only 14 % of attention" a change
+    const afterInClause = clause.slice(before.length + token.length);
+    const near = `${before.split(/\s+/).slice(-6).join(' ')} ${token} ${afterInClause.split(/\s+/).slice(0, 7).join(' ')}`;
+    const changeTalk = CHANGE_RE.test(near);
     const eligible = pool.filter((x) => (kind === 'plain' || x.kind === kind) && (!x.change || changeTalk));
     const scoped = subjects.length ? eligible.filter((x) => subjects.includes(x.subject) || x.subject === 'rule') : eligible;
     if (scoped.some((x) => shownAs(n, d, x.value))) continue;
