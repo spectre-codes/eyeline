@@ -2,9 +2,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DecisionRecord, Perception, RunSession } from '@/lib/contracts';
 import { sampleSize } from '@/lib/engine/stats';
-import { agentVsHuman, buildExport } from '@/lib/run/session';
+import { buildExport } from '@/lib/run/session';
 import { checkIntegrity } from '@/lib/engine/record';
 import { formatCtaComparison } from '../format';
+import { formatRole } from '../HeatmapCanvas';
 import { formatTimeWithSeconds } from '../TopBar';
 import type { ExportArtifact } from '../types';
 import {
@@ -116,7 +117,48 @@ export function S7ExportScreen({
     };
   }, [session, baseline, shotW, attentionModel, abPlan, pageTitle]);
 
-  const summary = useMemo(() => agentVsHuman(session), [session]);
+  const elById = useMemo(
+    () => new Map((session.capture?.elements.desktop ?? []).map((e) => [e.id, e])),
+    [session.capture?.elements.desktop],
+  );
+
+  const summary = useMemo(() => {
+    const a = session.agent;
+    const hypCount = a?.hypotheses.length ?? 0;
+    const varCount = a?.variants.length ?? 0;
+    const rejCount = a ? a.variants.filter((v) => v.status === 'rejected').length : 0;
+    const tokTotal = a ? a.tokens.in + a.tokens.out : 0;
+
+    const agent = [
+      'Captured the page on desktop and mobile and mapped its elements',
+      'Predicted first-glance attention with a model trained on real UI eye-tracking (0 tokens, in your browser)',
+      a
+        ? `Proposed ${hypCount} ${hypCount === 1 ? 'hypothesis' : 'hypotheses'} and tested ${varCount} ${varCount === 1 ? 'variant' : 'variants'}; ${rejCount} rejected by guardrails`
+        : '',
+      a
+        ? `Used ${a.llmModels.length ? a.llmModels.join(', ') : 'offline rules only'} (${tokTotal.toLocaleString('en-US')} ${tokTotal === 1 ? 'token' : 'tokens'})`
+        : '',
+      a?.stopReason ? a.stopReason : '',
+      'Calculated the A/B sample size',
+    ].filter(Boolean);
+
+    const keptN = session.review ? session.review.decisions.filter((d) => d.keep).length : 0;
+    const killedN = session.review ? session.review.decisions.filter((d) => !d.keep).length : 0;
+
+    const human = [
+      session.goal ? `Set the goal: "${session.goal.action}" and confirmed the CTA` : '',
+      session.bet
+        ? `Locked a blind bet at ${formatTimeWithSeconds(session.bet.lockedAt)} before seeing any prediction`
+        : '',
+      session.review
+        ? `Ranked variants by brand fit before seeing scores; kept ${keptN} ${keptN === 1 ? 'change' : 'changes'} and killed ${killedN} ${killedN === 1 ? 'change' : 'changes'} with reasons`
+        : '',
+      session.review?.disagreement ? `Overrode the top score: "${session.review.disagreement.reason}"` : '',
+      'Decides whether and when to run the A/B test and launch',
+    ].filter(Boolean);
+
+    return { agent, human };
+  }, [session]);
   const keptDecisions = useMemo(
     () => (session.review?.decisions ?? []).filter((d) => d.keep),
     [session.review?.decisions],
@@ -480,16 +522,27 @@ export function S7ExportScreen({
             </h2>
             {artifact && artifact.textChanges.length > 0 ? (
               <div className="mt-3 space-y-2.5">
-                {artifact.textChanges.map((tc, i) => (
-                  <div
-                    key={`${tc.elId}-${i}`}
-                    className="rounded-lg bg-[#1a1a1f] p-3 text-xs"
-                  >
-                    <div className="text-xs text-zinc-500">Element {tc.elId}</div>
-                    <div className="mt-1 text-zinc-400 line-through">{tc.from}</div>
-                    <div className="mt-1 font-medium text-emerald-300">{tc.to}</div>
-                  </div>
-                ))}
+                {artifact.textChanges.map((tc, i) => {
+                  const el = elById.get(tc.elId);
+                  const roleLabel = el ? formatRole(el.role) : 'Page copy';
+                  const extraLabel =
+                    el?.text && el.text.trim() !== tc.from.trim()
+                      ? ` · "${el.text.slice(0, 32)}"`
+                      : '';
+                  return (
+                    <div
+                      key={`${tc.elId}-${i}`}
+                      className="rounded-lg bg-[#1a1a1f] p-3 text-xs"
+                    >
+                      <div className="text-xs font-medium text-zinc-400">
+                        {roleLabel}
+                        {extraLabel}
+                      </div>
+                      <div className="mt-1 text-zinc-400 line-through">{tc.from}</div>
+                      <div className="mt-1 font-medium text-emerald-300">{tc.to}</div>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="mt-2 text-xs text-zinc-400">

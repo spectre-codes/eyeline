@@ -7,6 +7,13 @@ export function formatRecordedAt(iso: string): string {
   return `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 }
 
+const ISO_TS_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
+
+/** Replace any raw ISO UTC timestamps in display log strings with "YYYY-MM-DD HH:MM UTC". */
+export function formatIsoInText(text: string): string {
+  return text.replace(ISO_TS_RE, (iso) => formatRecordedAt(iso));
+}
+
 /** Format fair share ratio cleanly (e.g. "0.21×") */
 export function formatFairShare(v: number): string {
   return `${v.toFixed(2)}×`;

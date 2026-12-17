@@ -13,7 +13,7 @@ import {
   type VariantWithChecks,
 } from '@/lib/contracts';
 import { formatSharePct } from '@/lib/engine/ctaStats';
-import { formatFairShare, formatRecordedAt, summarizeGuardChecks } from '../format';
+import { formatFairShare, formatIsoInText, formatRecordedAt, summarizeGuardChecks } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import {
   IconAlert,
@@ -55,10 +55,32 @@ function toolIcon(tool: string) {
   if (tool.startsWith('llm.')) return <IconSpark size={13} className="text-zinc-300" />;
   if (tool.startsWith('rules.')) return <IconCpu size={13} className="text-zinc-400" />;
   if (tool.startsWith('guardrails.')) return <IconShield size={13} className="text-rose-400" />;
+  if (tool.startsWith('claims.')) return <IconCheck size={13} className="text-zinc-300" />;
   if (tool.startsWith('browser.')) return <IconMonitor size={13} className="text-zinc-300" />;
   if (tool.startsWith('model.')) return <IconEye size={13} className="text-zinc-300" />;
   if (tool.startsWith('agent.')) return <IconFlask size={13} className="text-emerald-400" />;
   return <IconTerminal size={13} className="text-zinc-400" />;
+}
+
+const CLAIM_CORRECTION_RE =
+  /([^\s,;:(]+(?:\s*(?:px|pp|%|:1|×))?\s*(?:→|->)\s*[^\s,;:(]+(?:\s*(?:px|pp|%|:1|×))?(?:\s*\(M[1-7]\))?)/g;
+
+function renderClaimsSummary(summary: string) {
+  const formatted = formatIsoInText(summary);
+  const parts = formatted.split(CLAIM_CORRECTION_RE);
+  if (parts.length <= 1) return formatted;
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <span
+        key={i}
+        className="mx-0.5 inline-block rounded bg-[#1a1a1f] px-1.5 py-0.5 font-mono text-[11px] text-zinc-200"
+      >
+        {part.replace(/\s*->\s*/g, ' → ')}
+      </span>
+    ) : (
+      <span key={i}>{part}</span>
+    ),
+  );
 }
 
 function GuardCheckStrip({ variant }: { variant: VariantWithChecks }) {
@@ -159,6 +181,9 @@ export function S5AgentLabScreen({
   const rejectedCount = variants.filter((v) => v.status === 'rejected').length;
   const activeReplay = agentResult?.replay ?? previewAgent?.replay ?? null;
   const hasDualRecordedSets = Boolean(recordedSets?.llm && recordedSets?.offline && onSwitchRecordedSet);
+  const displayedStopReason = reviewLocked
+    ? (agentResult?.stopReason ?? agentResult?.stopReasonBlind)
+    : (agentResult?.stopReasonBlind ?? agentResult?.stopReason);
 
   const guardrailSummaryLabel =
     rejectedCount > 0
@@ -264,7 +289,7 @@ export function S5AgentLabScreen({
         </div>
       </div>
 
-      {/* Healthy outcome card OR stopReason summary strip */}
+      {/* Healthy outcome card OR blind stopReason summary strip (full stopReason revealed in S6/S7) */}
       {isHealthy && agentResult && (
         <div
           data-testid="healthy-outcome-card"
@@ -274,9 +299,9 @@ export function S5AgentLabScreen({
             <IconCheck size={18} className="mt-0.5 shrink-0 text-emerald-400" />
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">No changes recommended</h2>
-              {agentResult.stopReason && (
+              {displayedStopReason && (
                 <p className="mt-1 text-xs leading-relaxed text-zinc-300">
-                  {agentResult.stopReason}
+                  {displayedStopReason}
                 </p>
               )}
               <p className="mt-1.5 text-xs text-zinc-400">
@@ -291,14 +316,14 @@ export function S5AgentLabScreen({
         </div>
       )}
 
-      {!isHealthy && agentResult?.stopReason && (
+      {!isHealthy && displayedStopReason && (
         <div
           data-testid="agent-stop-reason"
           className="mb-5 flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-[#131316] px-4 py-3 text-xs text-zinc-300"
         >
           <IconFlask size={14} className="mt-0.5 shrink-0 text-emerald-400" />
           <span>
-            <strong className="font-medium text-zinc-200">Agent summary:</strong> {agentResult.stopReason}
+            <strong className="font-medium text-zinc-200">Agent summary:</strong> {displayedStopReason}
           </span>
         </div>
       )}
@@ -318,8 +343,8 @@ export function S5AgentLabScreen({
 
       {/* Main Stitch-style layout: Left sticky Agent Log Drawer (4 cols) | Center Hypotheses + Bottom Variant Tiles (8 cols) */}
       <div className="grid items-start gap-6 lg:grid-cols-12">
-        {/* Left: Always-visible sticky Agent Log Drawer (max-height = viewport, no empty column) */}
-        <aside className="flex flex-col rounded-xl border border-zinc-800 bg-[#131316] lg:sticky lg:top-[68px] lg:col-span-4 lg:max-h-[calc(100vh-84px)]">
+        {/* Left: Always-visible sticky Agent Log Drawer (max-height = viewport, internal scroll + bottom padding) */}
+        <aside className="flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-[#131316] lg:sticky lg:top-[68px] lg:col-span-4 lg:max-h-[calc(100vh-84px)]">
           <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 py-3">
             <div className="flex items-center gap-2">
               <IconTerminal size={14} className="text-zinc-400" />
@@ -332,7 +357,7 @@ export function S5AgentLabScreen({
 
           <div
             data-testid="agent-log-drawer"
-            className="eyeline-scroll flex-1 divide-y divide-zinc-800/60 overflow-y-auto"
+            className="eyeline-scroll min-h-0 flex-1 divide-y divide-zinc-800/60 overflow-y-auto pb-5"
           >
             {/* First line when replaying a recorded run */}
             {activeReplay && (
@@ -356,7 +381,7 @@ export function S5AgentLabScreen({
               const totalTokens = (s.tokensIn ?? 0) + (s.tokensOut ?? 0);
               const isGuardFail = s.tool.startsWith('guardrails.') && s.summary.includes('rejected');
               return (
-                <div key={`${s.tool}-${idx}`} className="px-4 py-3 text-xs">
+                <div key={`${s.tool}-${idx}`} className="px-4 py-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 font-mono font-medium text-zinc-200">
                       <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#1a1a1f]">
@@ -373,8 +398,8 @@ export function S5AgentLabScreen({
                       <span>{s.ms} ms</span>
                     </div>
                   </div>
-                  <p className={`mt-1.5 leading-relaxed ${isGuardFail ? 'text-rose-300' : 'text-zinc-400'}`}>
-                    {s.summary}
+                  <p className={`mt-1 leading-relaxed ${isGuardFail ? 'text-rose-300' : 'text-zinc-400'}`}>
+                    {s.tool.startsWith('claims.') ? renderClaimsSummary(s.summary) : formatIsoInText(s.summary)}
                   </p>
                   {s.model && (
                     <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#1a1a1f] px-2 py-0.5 text-xs text-zinc-300">
@@ -398,6 +423,12 @@ export function S5AgentLabScreen({
               </div>
             )}
           </div>
+
+          {steps.length > 6 && (
+            <div className="shrink-0 border-t border-zinc-800/80 bg-[#111114] px-4 py-2 text-[11px] text-zinc-500">
+              Scroll inside log to read all <span className="font-mono text-zinc-400">{steps.length}</span> steps
+            </div>
+          )}
         </aside>
 
         {/* Right / Center: Hypotheses + Variant Tiles */}
@@ -429,13 +460,13 @@ export function S5AgentLabScreen({
                   ))}
                 </div>
               ) : (
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="grid items-start gap-3 md:grid-cols-2">
                   {hypotheses.map((h) => {
                     const isCopy = h.kind === 'copy';
                     return (
                       <article
                         key={h.id}
-                        className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-4"
+                        className="flex flex-col rounded-xl border border-zinc-800 bg-[#131316] p-4"
                       >
                         <div>
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -463,7 +494,13 @@ export function S5AgentLabScreen({
                                 : m
                                   ? isShare
                                     ? formatSharePct(m.value)
-                                    : `${m.value}${m.unit && !m.unit.startsWith('of') ? m.unit : ''}`
+                                    : `${m.value}${
+                                        m.unit && !m.unit.startsWith('of')
+                                          ? m.unit === '%' || m.unit === ':1'
+                                            ? m.unit
+                                            : ` ${m.unit}`
+                                          : ''
+                                      }`
                                   : '';
                               const fairSuffix =
                                 isM1 && effectiveAgent?.baselineFairShare !== undefined

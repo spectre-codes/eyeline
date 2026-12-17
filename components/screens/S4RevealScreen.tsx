@@ -283,15 +283,17 @@ export function S4RevealScreen({
                 </h2>
                 <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-zinc-300">
                   {hitsCount} of 3 guesses landed in the top-attention area (mean gap{' '}
-                  <span className="font-mono">{betResult.gapPx} px</span>). The model is a prediction, not ground truth (
-                  <button
-                    type="button"
-                    onClick={onOpenModelCard}
-                    className="text-zinc-200 underline decoration-zinc-500 underline-offset-4 hover:text-zinc-100"
-                  >
-                    see model card
-                  </button>
-                  ). Use the gap as a reason to look again.
+                  <span className="font-mono">{betResult.gapPx}</span>&nbsp;px). The model is a prediction, not ground truth{' '}
+                  <span className="whitespace-nowrap">
+                    (<button
+                      type="button"
+                      onClick={onOpenModelCard}
+                      className="inline text-zinc-200 underline decoration-zinc-500 underline-offset-4 hover:text-zinc-100"
+                    >
+                      see model card
+                    </button>).
+                  </span>{' '}
+                  Use the gap as a reason to look again.
                 </p>
               </div>
 
@@ -299,13 +301,15 @@ export function S4RevealScreen({
                 <div className="rounded-lg bg-[#1a1a1f] px-3.5 py-2 text-center">
                   <div className="text-xs text-zinc-400">Bet score</div>
                   <div className="mt-0.5 font-mono text-lg font-semibold text-zinc-100">
-                    {hitsCount}/3 <span className="font-sans text-xs font-normal text-zinc-400">hits</span>
+                    {hitsCount}/3
+                    <span className="ml-1 font-sans text-xs font-normal text-zinc-400">hits</span>
                   </div>
                 </div>
                 <div className="rounded-lg bg-[#1a1a1f] px-3.5 py-2 text-center">
                   <div className="text-xs text-zinc-400">Mean gap</div>
                   <div className="mt-0.5 font-mono text-lg font-semibold text-zinc-100">
-                    {betResult.gapPx} <span className="font-sans text-xs font-normal text-zinc-400">px</span>
+                    {betResult.gapPx}
+                    <span className="ml-1 font-sans text-xs font-normal text-zinc-400">px</span>
                   </div>
                 </div>
               </div>
@@ -337,7 +341,7 @@ export function S4RevealScreen({
           <div className="rounded-xl border border-zinc-800 bg-[#131316] p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-medium text-zinc-400">
-                Measured attention metrics ({durationS} s)
+                Predicted attention metrics ({durationS} s)
               </h2>
               <button
                 type="button"

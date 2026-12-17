@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import type {
   AgentResult,
+  BBox,
   El,
   OpId,
   Perception,
@@ -52,6 +53,10 @@ type DraftDecision = {
 
 const opKey = (variantId: string, opId: OpId, idx: number) => `${variantId}::${opId}::${idx}`;
 
+function normalizeReason(reason: string): string {
+  return reason.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 /** Look up VariantCtaStats for a variant from agent.ctaStats (zero recomputation). */
 function ctaStatsOf(agent: AgentResult, variantId: string) {
   return agent.ctaStats?.find((s) => s.variantId === variantId);
@@ -72,16 +77,25 @@ function BeforeAfterSlider({
   originalShot,
   variantShot,
   variantId,
+  ctaBbox,
   baselinePerception,
   variantPerception,
 }: {
   originalShot: Shot;
   variantShot: Shot;
   variantId: string;
+  ctaBbox?: BBox;
   baselinePerception: Perception;
   variantPerception?: Perception;
 }) {
-  const [splitPct, setSplitPct] = useState(50);
+  const defaultSplitPct =
+    ctaBbox && originalShot.width > 0
+      ? Math.max(
+          2.5,
+          Math.min(85, Math.floor(((ctaBbox[0] / originalShot.width) * 100 - 1.2) * 2) / 2),
+        )
+      : 50;
+  const [splitPct, setSplitPct] = useState(defaultSplitPct);
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [opacity, setOpacity] = useState(0.68);
 
@@ -173,6 +187,7 @@ function BeforeAfterSlider({
           type="range"
           min={2}
           max={98}
+          step={0.5}
           value={splitPct}
           onChange={(e) => setSplitPct(Number(e.target.value))}
           aria-label="Before and after comparison split slider"
@@ -221,6 +236,7 @@ export function S6ReviewScreen({
   const [dragId, setDragId] = useState<string | null>(null);
   const [zoomImg, setZoomImg] = useState<{ label: string; src: string } | null>(null);
   const [showLockedDetails, setShowLockedDetails] = useState(false);
+  const [dismissedCoherenceKey, setDismissedCoherenceKey] = useState<string | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, DraftDecision>>(() => {
     const init: Record<string, DraftDecision> = {};
@@ -304,17 +320,46 @@ export function S6ReviewScreen({
     v.ops.map((op, idx) => ({ variant: v, op, idx, key: opKey(v.id, op.opId, idx) })),
   );
 
+  // Count normalized non-empty reasons across the whole review to catch copy-pasted reasons
+  const reasonCounts = new Map<string, number>();
+  for (const entry of allOpEntries) {
+    const norm = normalizeReason(drafts[entry.key]?.reason ?? '');
+    if (norm) reasonCounts.set(norm, (reasonCounts.get(norm) ?? 0) + 1);
+  }
+
   let undecidedCount = 0;
   let invalidKeepCount = 0;
+  let duplicateKeepCount = 0;
   for (const entry of allOpEntries) {
     const d = drafts[entry.key];
     if (!d || !d.choice) {
       undecidedCount++;
-    } else if (d.choice === 'keep' && !reasonQuality(d.reason).ok) {
-      invalidKeepCount++;
+    } else if (d.choice === 'keep') {
+      const qual = reasonQuality(d.reason);
+      const norm = normalizeReason(d.reason);
+      const isDup = Boolean(norm) && (reasonCounts.get(norm) ?? 0) > 1;
+      if (!qual.ok) {
+        invalidKeepCount++;
+      } else if (isDup) {
+        invalidKeepCount++;
+        duplicateKeepCount++;
+      }
     }
   }
   const canReveal = undecidedCount === 0 && invalidKeepCount === 0;
+
+  // Coherence note before Reveal: #1-ranked variant has zero kept changes (all ops killed)
+  const topRankedId = ranking[0];
+  const topRankedOps =
+    topRankedId && topRankedId !== 'original'
+      ? allOpEntries.filter((e) => e.variant.id === topRankedId)
+      : [];
+  const topRankedAllKilled =
+    topRankedOps.length > 0 && topRankedOps.every((e) => drafts[e.key]?.choice === 'kill');
+  const coherenceKey = topRankedAllKilled
+    ? `${topRankedId}:${topRankedOps.map((e) => drafts[e.key]?.choice).join(',')}`
+    : null;
+  const showCoherenceNote = Boolean(!isRevealed && coherenceKey && dismissedCoherenceKey !== coherenceKey);
 
   function handleRevealClick() {
     if (!canReveal) return;
@@ -420,6 +465,19 @@ export function S6ReviewScreen({
       {/* ═══════════════ POST-REVEAL SECTION ═══════════════ */}
       {isRevealed && (
         <section className="mb-8 space-y-5" aria-label="Revealed scores and before-after comparison">
+          {/* Full Agent stopReason (revealed only after double-blind gate) */}
+          {agent.stopReason && (
+            <div
+              data-testid="revealed-stop-reason"
+              className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-[#131316] px-4 py-3 text-xs text-zinc-300"
+            >
+              <IconAlert size={14} className="mt-0.5 shrink-0 text-zinc-400" />
+              <span>
+                <strong className="font-medium text-zinc-200">Agent summary:</strong> {agent.stopReason}
+              </span>
+            </div>
+          )}
+
           {/* Calm Disagreement Prompt */}
           {hasDisagreement && topScoreId && (
             <div
@@ -548,6 +606,7 @@ export function S6ReviewScreen({
                   originalShot={originalShot}
                   variantShot={activeCompareVariant.shot}
                   variantId={activeCompareVariant.id}
+                  ctaBbox={elById.get(ctaElId)?.bbox}
                   baselinePerception={baselinePerception}
                   variantPerception={variantPerceptions[activeCompareVariant.id]}
                 />
@@ -974,7 +1033,13 @@ export function S6ReviewScreen({
                       const d = drafts[key] ?? { choice: null, reason: '' };
                       const target = elById.get(op.targetElId);
                       const qual = reasonQuality(d.reason);
-                      const showGuardError = d.choice === 'keep' && !qual.ok;
+                      const norm = normalizeReason(d.reason);
+                      const isDuplicateReason =
+                        d.choice === 'keep' && qual.ok && Boolean(norm) && (reasonCounts.get(norm) ?? 0) > 1;
+                      const showGuardError = d.choice === 'keep' && (!qual.ok || isDuplicateReason);
+                      const guardErrorText = !qual.ok
+                        ? `${qual.hint ?? 'Say why in your own words'} (4+ words)`
+                        : 'Use a different reason for each change';
 
                       return (
                         <div
@@ -1059,7 +1124,7 @@ export function S6ReviewScreen({
                             />
                             {showGuardError && (
                               <p className="mt-1.5 text-xs text-rose-400">
-                                {qual.hint ?? 'Say why in your own words'} (4+ words)
+                                {guardErrorText}
                               </p>
                             )}
                           </div>
@@ -1070,6 +1135,41 @@ export function S6ReviewScreen({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Non-blocking coherence note if #1-ranked variant has zero kept changes */}
+        {showCoherenceNote && topRankedId && (
+          <div
+            data-testid="coherence-note"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#1a1a1f] px-4 py-3 text-xs text-zinc-200"
+          >
+            <div className="flex items-center gap-2">
+              <IconAlert size={14} className="shrink-0 text-zinc-400" />
+              <span>
+                You ranked <strong className="font-semibold text-zinc-100">{topRankedId.toUpperCase()}</strong> first but killed all its changes. Intended?
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="coherence-keep-ranking-btn"
+                onClick={() => setDismissedCoherenceKey(coherenceKey)}
+                className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700"
+              >
+                Yes, keep ranking
+              </button>
+              <button
+                type="button"
+                data-testid="coherence-rerank-btn"
+                onClick={() => {
+                  document.getElementById('rank-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+              >
+                Re-rank
+              </button>
+            </div>
           </div>
         )}
 
@@ -1085,8 +1185,9 @@ export function S6ReviewScreen({
                 </span>
               ) : invalidKeepCount > 0 ? (
                 <span className="text-zinc-300">
-                  Add a real reason (4+ words, no &ldquo;ok/looks good&rdquo;) for {invalidKeepCount}{' '}
-                  kept change{invalidKeepCount === 1 ? '' : 's'}.
+                  {duplicateKeepCount === invalidKeepCount
+                    ? 'Use a different reason for each kept change.'
+                    : `Add a distinct reason (4+ words, no "ok/looks good") for ${invalidKeepCount} kept change${invalidKeepCount === 1 ? '' : 's'}.`}
                 </span>
               ) : (
                 <span className="text-emerald-400">

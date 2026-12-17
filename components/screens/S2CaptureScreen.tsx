@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import type { BBox, CaptureOut, DemoSlug, El, ReplayInfo, RunSource, Viewport } from '@/lib/contracts';
 import { DEMOS } from '@/lib/client/demo';
-import { formatRecordedAt } from '../format';
+import { formatIsoInText, formatRecordedAt } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import type { CaptureErrorBanner } from '../types';
 import {
@@ -583,7 +583,7 @@ export function S2CaptureScreen({
               {capture.notes.map((n, i) => (
                 <li key={`${n}-${i}`} className="flex items-start gap-2">
                   <IconCheck size={13} className="mt-0.5 shrink-0 text-emerald-400" />
-                  <span>{n}</span>
+                  <span>{formatIsoInText(n)}</span>
                 </li>
               ))}
             </ul>

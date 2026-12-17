@@ -15,27 +15,22 @@ export type TopBarProps = {
   onResetHome: () => void;
 };
 
-export function formatTimeShort(iso?: string): string {
+export function formatTimeWithSeconds(iso?: string): string {
   if (!iso) return '';
   try {
-    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    return new Date(iso).toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
   } catch {
     return '';
   }
 }
 
-export function formatTimeWithSeconds(iso?: string): string {
-  if (!iso) return '';
-  try {
-    return new Date(iso).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    return '';
-  }
+export function formatTimeShort(iso?: string): string {
+  return formatTimeWithSeconds(iso);
 }
 
 export function TopBar({
