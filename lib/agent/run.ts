@@ -12,9 +12,9 @@ import {
   COPY_OPS, METRIC, METRIC_IDS, OP_IDS, isApiError,
   type AgentResult, type AgentStep, type CaptureOut, type DiagnosePayload, type El, type GoalContract,
   type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
-  type Variant, type VariantCtaStats, type VariantWithChecks, type VariantScore, type Viewport, type DurationS,
+  type TopScore, type Variant, type VariantCtaStats, type VariantWithChecks, type VariantScore, type Viewport, type DurationS,
 } from '../contracts';
-import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, roundPct } from '../engine/ctaStats';
+import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, NO_CHANGE_PP, roundPct } from '../engine/ctaStats';
 import { checkLayout, preRenderGuard, withGuard, withLayoutNa } from '../engine/guardrails';
 import { checkClaims } from './claimNumbers';
 import { applyGoalCta, withGoalCta } from '../engine/goalCta';
@@ -279,7 +279,7 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
     return {
       result: {
         mode, hypotheses: [], headlineCandidates, variants: [], scores: [], steps, variantHypothesis: {}, rounds: 0,
-        llmModels, tokens: { in: 0, out: 0 }, notes, ctaStats: [], baselineFairShare, outcome, stopReason, replay: null,
+        llmModels, tokens: { in: 0, out: 0 }, notes, ctaStats: [], baselineFairShare, outcome, stopReason, topScore: topScore([], []), replay: null,
       },
       variantPerceptions: {},
       variantElements: {},
@@ -350,7 +350,7 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
     result: {
       mode, hypotheses: allHyps, headlineCandidates, variants: allVariants.map(withLayoutNa), scores, steps, variantHypothesis, rounds,
       llmModels, tokens: { in: tokensIn, out: tokensOut }, notes,
-      ctaStats, baselineFairShare, outcome, stopReason, stopReasonBlind, replay: null,
+      ctaStats, baselineFairShare, outcome, stopReason, stopReasonBlind, topScore: topScore(scores, allVariants), replay: null,
     },
     variantPerceptions,
     variantElements,
@@ -409,9 +409,24 @@ export function hudFromSteps(steps:AgentStep[]) {
   };
 }
 
-/** Top attention variant by M1 (for the disagreement prompt after "Reveal scores"). */
-export function topScoredVariant(scores:VariantScore[], variants:Variant[]): string|undefined {
-  return scores
-    .filter((s) => variants.find((v) => v.id === s.variantId)?.status === 'ok')
-    .sort((a, b) => (b.deltas.M1_rel ?? 0) - (a.deltas.M1_rel ?? 0) || (metricValue(b.metrics, METRIC.cta_share) ?? 0) - (metricValue(a.metrics, METRIC.cta_share) ?? 0))[0]?.variantId;
+export const NO_VARIANT_CHANGED = 'No variant changed predicted CTA attention';
+export const NO_VARIANT_RAISED = 'No variant raised predicted CTA attention';
+export const NO_VARIANT_SCORED = 'No variant was scored';
+
+/**
+ * The model's top variant for the disagreement prompt after "Reveal scores": the scored (status ok)
+ * variant with the largest CTA gain. None (variantId null + a reason for the UI) when no variant
+ * gained at least NO_CHANGE_PP (0.005 pp): every variant "no change", or only losses.
+ */
+export function topScore(scores:VariantScore[], variants:Pick<Variant, 'id'|'status'>[]): TopScore {
+  const ok = scores.filter((s) => variants.find((v) => v.id === s.variantId)?.status === 'ok');
+  if (!ok.length) return { variantId: null, reason: NO_VARIANT_SCORED };
+  const best = [...ok].sort((a, b) => (b.deltas.M1 ?? 0) - (a.deltas.M1 ?? 0) || (b.deltas.M1_rel ?? 0) - (a.deltas.M1_rel ?? 0) || (metricValue(b.metrics, METRIC.cta_share) ?? 0) - (metricValue(a.metrics, METRIC.cta_share) ?? 0))[0];
+  if ((best.deltas.M1 ?? 0) >= NO_CHANGE_PP) return { variantId: best.variantId };
+  return { variantId: null, reason: ok.some((s) => Math.abs(s.deltas.M1 ?? 0) >= NO_CHANGE_PP) ? NO_VARIANT_RAISED : NO_VARIANT_CHANGED };
+}
+
+/** Top variant id, or undefined when there is no top score (see topScore): then no disagreement prompt. */
+export function topScoredVariant(scores:VariantScore[], variants:Pick<Variant, 'id'|'status'>[]): string|undefined {
+  return topScore(scores, variants).variantId ?? undefined;
 }

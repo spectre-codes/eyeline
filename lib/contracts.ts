@@ -211,6 +211,8 @@ export type VariantWithChecks = Variant & { guardChecks?:GuardCheck[] };
 export type AgentOutcome = 'experiments'|'healthy';
 
 // ── agent ──
+export type TopScore = { variantId:string|null; reason?:string };
+
 export type AgentResult = {
   mode:'llm'|'offline';
   hypotheses:Hypothesis[];
@@ -238,6 +240,12 @@ export type AgentResult = {
   stopReason?:string;
   /** the same reason with no variant scores: safe to show before the double-blind review */
   stopReasonBlind?:string;
+  /**
+   * The model's top variant for the disagreement prompt (S6). variantId null = no scored variant
+   * gained ≥ 0.005 pp of CTA attention: no top score, no disagreement prompt; show `reason`
+   * ("No variant changed predicted CTA attention") instead.
+   */
+  topScore?:TopScore;
   /** recorded-run provenance; null when the run happened live in this session */
   replay:ReplayInfo|null;
 };

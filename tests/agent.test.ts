@@ -1,7 +1,7 @@
 // Agent orchestrator with fake deps: budgets, reflection, upload mode, guardrails, copy ops unscored.
 import { describe, expect, it } from 'vitest';
 import type { CaptureOut, El, GoalContract, Perception, RenderReq } from '@/lib/contracts';
-import { budgetLabel, budgetStopReason, HEALTHY_REASON, meetsStopRule, runAgent, type AgentDeps } from '@/lib/agent/run';
+import { budgetLabel, budgetStopReason, HEALTHY_REASON, meetsStopRule, NO_VARIANT_SCORED, runAgent, topScoredVariant, type AgentDeps } from '@/lib/agent/run';
 import { buildVariant, pickContrastColor } from '@/lib/engine/ops';
 import { checkDeclutter } from '@/lib/engine/guardrails';
 import { buildPerception } from '@/lib/engine/perceive';
@@ -64,6 +64,8 @@ describe('runAgent', () => {
     expect(calls.render).toBe(1);
     expect(result.rounds).toBe(1);
     expect(result.scores.some((s) => (s.deltas.M1_rel ?? 0) >= 0.2)).toBe(true);
+    expect(result.topScore?.variantId).toBe(topScoredVariant(result.scores, result.variants));
+    expect(result.topScore?.variantId).toBeTruthy();
   });
 
   it('upload runs: no render, CSS patch only, no scores', async () => {
@@ -73,6 +75,7 @@ describe('runAgent', () => {
     expect(result.scores).toHaveLength(0);
     expect(result.steps.some((s) => s.tool === 'render.skip')).toBe(true);
     expect(result.variants.some((v) => v.css.includes('.cta'))).toBe(true);
+    expect(result.topScore).toEqual({ variantId: null, reason: NO_VARIANT_SCORED });
   });
 
   it('LLM copy hypotheses are guarded and never scored by attention', async () => {
