@@ -1,7 +1,7 @@
 // Agent orchestrator with fake deps: budgets, reflection, upload mode, guardrails, copy ops unscored.
 import { describe, expect, it } from 'vitest';
 import type { CaptureOut, El, GoalContract, Perception, RenderReq } from '@/lib/contracts';
-import { budgetLabel, budgetStopReason, HEALTHY_REASON, meetsStopRule, NO_VARIANT_SCORED, runAgent, topScoredVariant, type AgentDeps } from '@/lib/agent/run';
+import { budgetLabel, budgetStopReason, HEALTHY_REASON, meetsStopRule, NO_VARIANT_SCORED, runAgent, stopRuleMetReason, topScoredVariant, type AgentDeps } from '@/lib/agent/run';
 import { buildVariant, pickContrastColor } from '@/lib/engine/ops';
 import { checkDeclutter } from '@/lib/engine/guardrails';
 import { buildPerception } from '@/lib/engine/perceive';
@@ -66,6 +66,12 @@ describe('runAgent', () => {
     expect(result.scores.some((s) => (s.deltas.M1_rel ?? 0) >= 0.2)).toBe(true);
     expect(result.topScore?.variantId).toBe(topScoredVariant(result.scores, result.variants));
     expect(result.topScore?.variantId).toBeTruthy();
+    // revealed reason: names the variant and its numbers; blind reason and the agent log do not
+    expect(result.stopReason).toMatch(/^v\d+ met the stop rule \(fair share ≥ 1\.0, or ≥ \+20% relative with ≥ \+0\.15 fair share\): CTA attention \+\d+\.\d+ pp \(\+\d+% relative\), fair share \d+\.\d{3} → \d+\.\d{3}/);
+    expect(result.stopReason).not.toMatch(/hidden/);
+    expect(result.stopReasonBlind).toBe('A variant met the stop rule (fair share ≥ 1.0, or ≥ +20% relative with ≥ +0.15 fair share); details hidden until your review.');
+    const stop = result.steps.find((x) => x.tool === 'agent.stop')!;
+    expect(stop.summary).not.toMatch(/\bv\d+\b|pp\b|→/);
   });
 
   it('upload runs: no render, CSS patch only, no scores', async () => {
@@ -189,6 +195,15 @@ describe('budget stop reason', () => {
     expect(r.full).toBe('Stopped at budget (2/2 LLM calls): no variant met the stop rule; best v4 +0.091 pp (+36% relative), fair share +0.053. Weak evidence — consider not shipping.');
     expect(r.blind).toBe('Stopped at budget (2/2 LLM calls): no variant met the stop rule; details hidden until your review.');
   });
+  it('stop rule met: the revealed reason names the variant and numbers, the blind one does not', () => {
+    const st = (variantId:string, after:number, rel:number, fsB:number, fsA:number) => ({ variantId, ctaShareBefore: 0.25, ctaShareAfter: after, ctaDeltaPp: Math.round((after - 0.25) * 1000) / 1000, fairShareBefore: fsB, fairShareAfter: fsA, relChangePct: rel, noChange: false });
+    const r = stopRuleMetReason([st('v1', 0.3, 10, 0.214, 0.4), st('v2', 1.1, 340, 0.214, 1.04)], 'RULE', false);
+    expect(r.full).toBe('v2 met the stop rule (RULE): CTA attention +0.850 pp (+340% relative), fair share 0.214 → 1.040.');
+    expect(r.blind).toBe('A variant met the stop rule (RULE); details hidden until your review.');
+    expect(stopRuleMetReason([st('r1', 1.1, 340, 0.214, 1.04), st('v3', 1.0, 300, 0.214, 1.01)], 'RULE', true).full)
+      .toBe('r1 met the stop rule after one reflection round (RULE): CTA attention +0.850 pp (+340% relative), fair share 0.214 → 1.040 (2 variants met it; this one has the highest fair share).');
+  });
+
   it('labels the budget honestly when the LLM did not answer every call', () => {
     expect(budgetLabel(2, 1, 2)).toBe('2/2 LLM calls, 1 answered by offline rules');
     expect(budgetLabel(2, 0, 2)).toBe('2/2 rounds, offline rules');

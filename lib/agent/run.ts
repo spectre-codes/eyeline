@@ -318,8 +318,12 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
       emit({ tool: 'agent.reflect', summary: 'Reflection produced no new experiment: stopping', ms: 0 });
     }
   } else if (improved) {
-    stopReason = `A variant met the stop rule (${ruleText}); details hidden until your review`;
-    emit({ tool: 'agent.stop', summary: `${stopReason}: no reflection needed`, ms: 0 });
+    const okIds = new Set(allVariants.filter((v) => v.status === 'ok').map((v) => v.id));
+    const r = stopRuleMetReason(ctaStats.filter((st) => okIds.has(st.variantId)), ruleText, false);
+    stopReason = r.full;
+    stopReasonBlind = r.blind;
+    // the agent log is visible before the review: blind wording there
+    emit({ tool: 'agent.stop', summary: `${r.blind.replace(/\.$/, '')}: no reflection needed`, ms: 0 });
   } else if (!anyScored) {
     ending = deps.render ? 'nothing_scored' : 'no_render';
   } else {
@@ -329,8 +333,10 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
   // the reflection round itself may have produced a variant that meets the rule
   const okNow = new Set(allVariants.filter((v) => v.status === 'ok').map((v) => v.id));
   if (!stopReason && rounds === 2 && ctaStats.some((st) => okNow.has(st.variantId) && meetsStopRule(st))) {
-    stopReason = `A variant met the stop rule after one reflection round (${ruleText}); details hidden until your review`;
-    emit({ tool: 'agent.stop', summary: stopReason, ms: 0 });
+    const r = stopRuleMetReason(ctaStats.filter((st) => okNow.has(st.variantId)), ruleText, true);
+    stopReason = r.full;
+    stopReasonBlind = r.blind;
+    emit({ tool: 'agent.stop', summary: r.blind, ms: 0 });
   }
   // ── ran out of budget without meeting the stop rule: say so, with the real numbers ──
   if (!stopReason) {
@@ -373,6 +379,24 @@ const signed = (v:number, dp:number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).to
  * relative CTA change among variants that passed every guardrail) and its real numbers; `blind`
  * hides them for the pre-review screens.
  */
+/**
+ * A variant met the stop rule. full (after the review): which one and its numbers; blind (before
+ * it, and in the agent log): the same sentence without them.
+ */
+export function stopRuleMetReason(stats:VariantCtaStats[], ruleText:string, afterReflection:boolean): { full:string; blind:string } {
+  const met = stats.filter(meetsStopRule);
+  const best = [...met].sort((a, b) => b.fairShareAfter - a.fairShareAfter || b.relChangePct - a.relChangePct)[0];
+  const lead = afterReflection ? 'after one reflection round' : '';
+  const blind = `A variant met the stop rule${lead ? ` ${lead}` : ''} (${ruleText}); details hidden until your review.`;
+  if (!best) return { full: blind, blind };
+  const change = best.noChange ? 'no change in CTA attention share' : `${formatDeltaPp(best.ctaDeltaPp)} (${formatRelPct(best)} relative)`;
+  const others = met.length > 1 ? ` (${met.length} variants met it; this one has the highest fair share)` : '';
+  return {
+    full: `${best.variantId} met the stop rule${lead ? ` ${lead}` : ''} (${ruleText}): CTA attention ${change}, fair share ${best.fairShareBefore.toFixed(3)} → ${best.fairShareAfter.toFixed(3)}${others}.`,
+    blind,
+  };
+}
+
 export function budgetStopReason(ending:BudgetEnding, budget:string, stats:VariantCtaStats[]): { full:string; blind:string } {
   if (ending === 'no_render' || ending === 'nothing_scored' || !stats.length) {
     const why = ending === 'no_render'
