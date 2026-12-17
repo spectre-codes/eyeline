@@ -232,7 +232,8 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
     } catch (e) {
       const err = e instanceof ProviderError ? e : new ProviderError(0, (e as Error)?.message ?? String(e), (e as Error)?.name);
       r = salvageJson(err);
-      if (r) steps.push({ tool: `llm.${kind}`, summary: `${model}: Groq rejected the reply as invalid JSON (HTTP 400 json_validate_failed); recovered the JSON object from it`, ms: now() - t0, model });
+      // no `model` here: the answer step below carries it (one step with a model per answer)
+      if (r) steps.push({ tool: `llm.${kind}`, summary: `${model}: Groq rejected the reply as invalid JSON (HTTP 400 json_validate_failed); recovered the JSON object from it`, ms: now() - t0 });
       else {
         lastReason = err.status === 429 ? `${model} rate-limited` : `${model} failed (${describeFailure(err, key)})`;
         // no `model` on this step: a step's model means "this model answered" (models used, tokens)

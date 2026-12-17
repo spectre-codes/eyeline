@@ -395,10 +395,22 @@ export function budgetStopReason(ending:BudgetEnding, budget:string, stats:Varia
   };
 }
 
-/** HUD numbers derived from the steps (so they always match the agent log). */
+/** the gateway's step for an answer with hypotheses ("3 hypotheses from openai/gpt-oss-120b …") */
+export const LLM_ANSWER_RE = /^\d+ hypothes(?:is|es) from /;
+/** think(): the LLM answered but nothing survived validation, so that round used the rules */
+const NO_VALID_LLM_RE = /^No valid hypotheses from the LLM/;
+
+/**
+ * HUD numbers derived from the steps (so they always match the agent log). offline = no LLM answer
+ * was used (every round ran on the deterministic rules); a mixed run (round 1 LLM, round 2 rules)
+ * is not offline: offlineRounds says how many rounds used the rules.
+ */
 export function hudFromSteps(steps:AgentStep[]) {
   const llm = steps.filter((s) => s.tool.startsWith('llm.') && s.model);
-  const offline = steps.some((s) => s.tool.startsWith('rules.'));
+  const answers = llm.filter((s) => LLM_ANSWER_RE.test(s.summary)).length;
+  const unusable = steps.filter((s) => s.tool === 'validate.hypotheses' && NO_VALID_LLM_RE.test(s.summary)).length;
+  const offlineRounds = steps.filter((s) => s.tool.startsWith('rules.')).length;
+  const offline = offlineRounds > 0 && answers - unusable <= 0;
   const lastModel = llm.at(-1)?.model;
   return {
     llmCalls: llm.length,
@@ -406,6 +418,7 @@ export function hudFromSteps(steps:AgentStep[]) {
     model: lastModel ?? (offline ? 'offline rules' : '—'),
     costEur: 0,
     offline,
+    offlineRounds,
   };
 }
 

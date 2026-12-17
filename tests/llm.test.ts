@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DiagnosePayload } from '@/lib/contracts';
 import { estimateTokens, llmGateway, systemPrompt, userPrompt, MAX_INPUT_TOKENS, MAX_COMPLETION_TOKENS } from '@/lib/server/llm';
-import { sanitizeHypotheses } from '@/lib/agent/run';
+import { LLM_ANSWER_RE, sanitizeHypotheses } from '@/lib/agent/run';
 
 const payload:DiagnosePayload = {
   goal: { action: 'Start a subscription', audience: 'cold_ad', ctaElId: 'cta' },
@@ -144,6 +144,9 @@ describe('llmGateway failure reporting (the real error reaches the agent log)', 
     expect(seen).toEqual(['qwen/qwen3.8-27b']); // no reasoning-param retry for a JSON failure
     expect('hypotheses' in r).toBe(true);
     expect(r.steps[0].summary).toMatch(/json_validate_failed\); recovered/);
+    // one step with a model per answer, and it is the one the HUD counts as an LLM answer
+    expect(r.steps.filter((x) => x.model)).toHaveLength(1);
+    expect(r.steps.find((x) => x.model)!.summary).toMatch(LLM_ANSWER_RE);
     expect(r.steps.at(-1)!.summary).not.toMatch(/after fallback/);
   });
 
