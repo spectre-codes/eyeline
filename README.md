@@ -218,7 +218,7 @@ When a model fails, the agent log names the reason: the HTTP status, Groq's erro
 | Tool / model | Provider | Role | Plan | Per run |
 |---|---|---|---|---|
 | Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
-| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,666–4,456 tokens per run. |
+| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low (qwen: none). All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). Recorded demo runs: Brewly and Ledgerly used gpt-oss-120b; for Pulse, gpt-oss-120b timed out (no HTTP response, ETIMEDOUT) and gpt-oss-20b answered. 1,664–4,468 tokens per run. |
 | Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
 | Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
 
