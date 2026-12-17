@@ -81,11 +81,20 @@ function clauseAround(text:string, start:number, end:number): { before:string; c
   return { before: text.slice(from, start), clause: text.slice(from, to) };
 }
 
-function subjectOf(before:string, after:string): Subject|undefined {
-  if (/^\s+(?:[\p{L}-]+\s+)?elements?\b/iu.test(after)) return 'elements';
+/** Leak wording (M4): "leaks to the hero image and other elements" is about M4 even though "hero" is nearer. */
+const LEAK_WORDING = /\bleak(?:s|ed|ing|age)?\b|\bnon-goal\b|\bother elements\b|\belsewhere\b|\bdistract(?:s|ed|ing|ions?)\b/i;
+
+/**
+ * Subjects a number may be about: "N elements" → M7; else the nearest subject word before it in its
+ * clause, plus 'leak' when the clause uses leak wording. Empty = unscoped.
+ */
+function subjectsOf(before:string, after:string, clause:string): Subject[] {
+  if (/^\s+(?:[\p{L}-]+\s+)?elements?\b/iu.test(after)) return ['elements'];
   let best:{ at:number; subject:Subject }|undefined;
   for (const [re, subject] of SUBJECT_WORDS) for (const m of before.matchAll(re)) if (!best || m.index! >= best.at) best = { at: m.index!, subject };
-  return best?.subject;
+  const out:Subject[] = best ? [best.subject] : [];
+  if (out.length && LEAK_WORDING.test(clause) && !out.includes('leak')) out.push('leak');
+  return out;
 }
 
 // sign, digits (with thousands separators), decimals, unit
@@ -118,13 +127,13 @@ export function checkClaimNumbers(claim:string, pool:Measured[]): ClaimResult {
     const d = dec.length;
     const start = m.index!, end = start + token.length;
     const { before, clause } = clauseAround(masked, start, end);
-    const subject = subjectOf(before, masked.slice(end, end + 30));
+    const subjects = subjectsOf(before, masked.slice(end, end + 30), clause);
     const changeTalk = CHANGE_RE.test(clause);
     const eligible = pool.filter((x) => (kind === 'plain' || x.kind === kind) && (!x.change || changeTalk));
-    const scoped = subject ? eligible.filter((x) => x.subject === subject || x.subject === 'rule') : eligible;
+    const scoped = subjects.length ? eligible.filter((x) => subjects.includes(x.subject) || x.subject === 'rule') : eligible;
     if (scoped.some((x) => shownAs(n, d, x.value))) continue;
     // ×100 / ÷100 slip of a value about the same subject → the measured value
-    const same = subject ? eligible.filter((x) => x.subject === subject) : [];
+    const same = eligible.filter((x) => subjects.includes(x.subject));
     const slip = same.find((x) => shownAs(n / 100, d + 2, x.value)) ?? same.find((x) => d >= 2 && shownAs(n * 100, d - 2, x.value));
     if (slip) {
       const written = token.replace(/^#/, '').trim();

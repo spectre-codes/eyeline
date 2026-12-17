@@ -47,6 +47,20 @@ describe('claims.check: numbers in claims must match the measurements', () => {
     expect(checkClaimNumbers('v2 raised the CTA share by 14% relative', poolR).unmatched).toEqual([]);
     expect(checkClaimNumbers('The CTA gets 14% of attention', poolR.filter((x) => x.label !== 'M1' && x.label !== 'CTA share')).unmatched).toEqual(['14%']);
   });
+  it('leak wording is about M4 even when "hero" is nearer (linear.app: M4 10.45%, hero 35.2%)', () => {
+    const lin = measuredPool({ ...payload, metrics: payload.metrics.map((m) => (m.id === 'M4' ? { ...m, value: 10.45 } : m)), elements: payload.elements.map((e) => (e.id === 'hero' ? { ...e, share: 35.2 } : e)) });
+    for (const ok of [
+      'Attention leaks to the hero image and other elements, which take 10.45% of first-glance attention',
+      'The hero image and other elements pull 10.45% of attention away from the CTA',
+      'Visitors get distracted by the hero image: 10.45% of attention goes elsewhere',
+      'The hero image alone takes 35.2%, while attention leaks elsewhere', // the hero reading still counts
+    ]) expect(checkClaimNumbers(ok, lin).unmatched, ok).toEqual([]);
+    // a number that is neither M4 nor the hero share is still dropped
+    expect(checkClaimNumbers('Attention leaks to the hero image and other elements: 12% of it', lin).unmatched).toEqual(['12%']);
+    // no leak wording: "hero" scopes to the hero share only, as before
+    expect(checkClaimNumbers('The hero image takes 10.45% of attention', lin).unmatched).toEqual(['10.45%']);
+  });
+
   it('never corrects into a different subject: "hero 40%" is not the social-proof 0.4%', () => {
     const r = checkClaimNumbers('The hero image takes 40% of attention', pool);
     expect(r.corrections).toEqual([]);
