@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { METRIC_IDS } from '@/lib/contracts';
 import { apiError, clientIp, json, rateLimit, readJson } from '@/lib/server/http';
-import { llmGateway } from '@/lib/server/llm';
+import { llmGateway, redactSecrets } from '@/lib/server/llm';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,7 +35,8 @@ export async function POST(req:Request) {
     const out = await llmGateway(body.data.kind, body.data.payload as never, process.env);
     return json(out);
   } catch (e) {
-    console.error('[llm]', e);
-    return json({ fallback: 'offline', reason: 'LLM gateway error', steps: [] });
+    const msg = redactSecrets(String((e as Error)?.message ?? e), process.env.GROQ_API_KEY?.trim()).slice(0, 140);
+    console.error('[llm]', msg);
+    return json({ fallback: 'offline', reason: `LLM gateway error: ${msg}`, steps: [] });
   }
 }

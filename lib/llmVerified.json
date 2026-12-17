@@ -1,13 +1,13 @@
 {
-  "verifiedAt": "2026-12-17T14:54:53.294Z",
+  "verifiedAt": "2026-12-17T16:56:12.778Z",
   "models": [
     {
       "model": "openai/gpt-oss-120b",
       "ok": true,
       "status": "OK valid JSON",
-      "latencyMs": 1746,
-      "promptTokens": 1223,
-      "completionTokens": 516,
+      "latencyMs": 1656,
+      "promptTokens": 1300,
+      "completionTokens": 577,
       "finishReason": "stop",
       "hypotheses": 3
     },
@@ -15,9 +15,9 @@
       "model": "openai/gpt-oss-20b",
       "ok": true,
       "status": "OK valid JSON",
-      "latencyMs": 950,
-      "promptTokens": 1223,
-      "completionTokens": 315,
+      "latencyMs": 805,
+      "promptTokens": 1300,
+      "completionTokens": 405,
       "finishReason": "stop",
       "hypotheses": 3
     },
@@ -25,9 +25,9 @@
       "model": "qwen/qwen3.8-27b",
       "ok": true,
       "status": "OK valid JSON",
-      "latencyMs": 3421,
-      "promptTokens": 1258,
-      "completionTokens": 1412,
+      "latencyMs": 1323,
+      "promptTokens": 1312,
+      "completionTokens": 489,
       "finishReason": "stop",
       "hypotheses": 3
     }

@@ -10,7 +10,10 @@
 // Groq reasoning parameters (console.groq.com/docs/reasoning):
 //   gpt-oss-*: reasoning_effort low|medium|high; `reasoning_format` is NOT supported → we send
 //              include_reasoning:false to keep reasoning text out of the reply.
-//   qwen/qwen3.8-27b: reasoning_effort + reasoning_format 'hidden' (required with JSON mode).
+//   qwen/qwen3.8-27b: reasoning_effort 'none' + reasoning_format 'hidden' (required with JSON mode).
+//              With 'low' its hidden reasoning can use up the 1,500-token completion budget: Groq then
+//              answers HTTP 400 json_validate_failed with an empty failed_generation, or the reply is
+//              cut off (seen 2026-12-17). With 'none' it returns valid JSON in ≈ 300 tokens.
 // If Groq rejects a reasoning parameter (400), the same model is retried once without them.
 import { z } from 'zod';
 import {
@@ -27,6 +30,8 @@ export const CHAIN_DEADLINE_MS = 50_000;
 export const MAX_INPUT_TOKENS = 2000;
 export const MAX_COMPLETION_TOKENS = 1500;
 export const REASONING_EFFORT = 'low';
+/** qwen: no thinking (see the header: reasoning tokens broke JSON mode at the completion cap) */
+export const QWEN_REASONING_EFFORT = 'none';
 
 export type LlmEnv = {
   [key:string]:string|undefined;
@@ -104,8 +109,19 @@ export function userPrompt(payload:DiagnosePayload, kind:LlmKind = payload.tried
 }
 
 type ChatResult = { content:string; tokensIn:number; tokensOut:number; finishReason?:string };
-class ProviderError extends Error {
-  constructor(public status:number, message:string) { super(message); }
+/**
+ * status 0 = no HTTP response at all (DNS / connect / TLS failure, or a request fetch refused to
+ * send); `code` = Groq's error.code (e.g. json_validate_failed) or the network cause (ENOTFOUND…).
+ */
+export class ProviderError extends Error {
+  constructor(public status:number, message:string, public code?:string, public failedGeneration?:string) { super(message); }
+}
+
+/** Never let the key (or any Groq key) reach a log line or the agent log. */
+export function redactSecrets(text:string, key?:string): string {
+  let t = text;
+  if (key && key.length >= 8) t = t.split(key).join('[key]');
+  return t.replace(/gsk_[A-Za-z0-9]{8,}/g, '[key]').replace(/Bearer\s+\S+/g, 'Bearer [key]');
 }
 
 async function postJson(url:string, headers:Record<string, string>, body:unknown, fetchImpl:typeof fetch, timeoutMs:number): Promise<Record<string, unknown>> {
@@ -114,12 +130,19 @@ async function postJson(url:string, headers:Record<string, string>, body:unknown
   try {
     const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
     const text = await res.text();
-    if (!res.ok) throw new ProviderError(res.status, text.slice(0, 300));
+    if (!res.ok) {
+      // Groq errors: {"error":{"message","type","code","failed_generation"?}}
+      let err:{ message?:string; code?:string; type?:string; failed_generation?:string }|undefined;
+      try { err = (JSON.parse(text) as { error?:typeof err }).error; } catch { /* not JSON */ }
+      throw new ProviderError(res.status, (err?.message ?? text).slice(0, 300), err?.code ?? err?.type, err?.failed_generation);
+    }
     return JSON.parse(text);
   } catch (e) {
     if (e instanceof ProviderError) throw e;
-    if ((e as Error).name === 'AbortError') throw new ProviderError(408, `timeout after ${Math.round(timeoutMs / 1000)} s`);
-    throw new ProviderError(0, (e as Error).message);
+    if ((e as Error).name === 'AbortError') throw new ProviderError(408, `timeout after ${Math.round(timeoutMs / 1000)} s`, 'timeout');
+    // undici's message is just "fetch failed"; the reason (ENOTFOUND, ECONNREFUSED, cert…) is in cause
+    const cause = (e as { cause?:{ code?:string; message?:string } }).cause;
+    throw new ProviderError(0, [(e as Error).message, cause?.message].filter(Boolean).join(': '), cause?.code ?? (e as Error).name);
   } finally {
     clearTimeout(timer);
   }
@@ -129,7 +152,7 @@ export function groqBody(model:string, messages:unknown[], withReasoningParams:b
   const base = { model, messages, temperature: 0.2, max_completion_tokens: MAX_COMPLETION_TOKENS, response_format: { type: 'json_object' } };
   if (!withReasoningParams) return base;
   if (model.startsWith('openai/gpt-oss')) return { ...base, reasoning_effort: REASONING_EFFORT, include_reasoning: false };
-  if (model.startsWith('qwen/')) return { ...base, reasoning_effort: REASONING_EFFORT, reasoning_format: 'hidden' };
+  if (model.startsWith('qwen/')) return { ...base, reasoning_effort: QWEN_REASONING_EFFORT, reasoning_format: 'hidden' };
   return base;
 }
 
@@ -139,13 +162,33 @@ export async function callGroq(model:string, messages:unknown[], key:string, fet
   try {
     json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, true), fetchImpl, timeoutMs);
   } catch (e) {
-    if (e instanceof ProviderError && e.status === 400 && /reasoning|include_reasoning/i.test(e.message)) {
+    if (e instanceof ProviderError && e.status === 400 && e.code !== 'json_validate_failed' && /reasoning|include_reasoning/i.test(e.message)) {
       json = await postJson(url, { Authorization: `Bearer ${key}` }, groqBody(model, messages, false), fetchImpl, timeoutMs);
     } else throw e;
   }
   const choice = (json.choices as { message?:{ content?:string }; finish_reason?:string }[]|undefined)?.[0];
   const usage = json.usage as { prompt_tokens?:number; completion_tokens?:number }|undefined;
   return { content: choice?.message?.content ?? '', tokensIn: usage?.prompt_tokens ?? 0, tokensOut: usage?.completion_tokens ?? 0, finishReason: choice?.finish_reason };
+}
+
+/** Short, key-free description of a provider failure for the agent log. */
+export function describeFailure(err:unknown, key?:string): string {
+  const e = err instanceof ProviderError ? err : new ProviderError(0, (err as Error)?.message ?? String(err), (err as Error)?.name);
+  const msg = redactSecrets(e.message, key).replace(/\s+/g, ' ').trim().slice(0, 140);
+  const head = e.status ? `HTTP ${e.status}` : 'no HTTP response';
+  return `${head}${e.code ? ` ${e.code}` : ''}${msg ? `: ${msg}` : ''}`;
+}
+
+/**
+ * JSON mode: Groq answers HTTP 400 json_validate_failed when the model's text is not a bare JSON
+ * object (e.g. wrapped in a code fence) and returns that text as failed_generation. If a valid
+ * reply is inside, use it (token usage is not reported for it).
+ */
+export function salvageJson(err:ProviderError): ChatResult|null {
+  if (err.code !== 'json_validate_failed' || !err.failedGeneration) return null;
+  try {
+    return LlmOutZ.safeParse(parseJsonObject(err.failedGeneration)).success ? { content: err.failedGeneration, tokensIn: 0, tokensOut: 0, finishReason: 'stop' } : null;
+  } catch { return null; }
 }
 
 /** Extract the first JSON object from a model reply (tolerates code fences). */
@@ -166,7 +209,14 @@ export function buildMessages(kind:LlmKind, payload:DiagnosePayload) {
 
 export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmEnv, fetchImpl:typeof fetch = fetch, now:() => number = Date.now): Promise<LlmOk|LlmFallback> {
   const steps:AgentStep[] = [];
-  if (!env.GROQ_API_KEY) return { fallback: 'offline', reason: 'no LLM configured', steps };
+  // pasted keys often carry spaces/newlines; a non-ASCII character (smart quote, NBSP) makes fetch
+  // refuse to build the header (TypeError in ~0 ms, no request sent): catch that here, by name only
+  const key = env.GROQ_API_KEY?.trim();
+  if (!key) return { fallback: 'offline', reason: 'no LLM configured', steps };
+  if (/[^\x21-\x7e]/.test(key)) {
+    steps.push({ tool: `llm.${kind}`, summary: 'GROQ_API_KEY contains a space or non-ASCII character (e.g. a smart quote), so it cannot be sent: fix the variable', ms: 0 });
+    return { fallback: 'offline', reason: 'GROQ_API_KEY is malformed', steps };
+  }
   const messages = buildMessages(kind, payload);
   const started = now();
   let lastReason = '';
@@ -174,14 +224,19 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
     const left = CHAIN_DEADLINE_MS - (now() - started);
     if (left < 3000) { lastReason = 'LLM time budget used'; break; }
     const t0 = now();
-    let r:ChatResult;
+    let r:ChatResult|null = null;
     try {
-      r = await callGroq(model, messages, env.GROQ_API_KEY, fetchImpl, Math.min(PROVIDER_TIMEOUT_MS, left));
+      r = await callGroq(model, messages, key, fetchImpl, Math.min(PROVIDER_TIMEOUT_MS, left));
     } catch (e) {
-      const err = e as ProviderError;
-      lastReason = err.status === 429 ? `${model} rate-limited` : `${model} failed (${err.status || 'network'})`;
-      steps.push({ tool: `llm.${kind}`, summary: `${lastReason}: trying the next model`, ms: now() - t0 });
-      continue;
+      const err = e instanceof ProviderError ? e : new ProviderError(0, (e as Error)?.message ?? String(e), (e as Error)?.name);
+      r = salvageJson(err);
+      if (r) steps.push({ tool: `llm.${kind}`, summary: `${model}: Groq rejected the reply as invalid JSON (HTTP 400 json_validate_failed); recovered the JSON object from it`, ms: now() - t0, model });
+      else {
+        lastReason = err.status === 429 ? `${model} rate-limited` : `${model} failed (${describeFailure(err, key)})`;
+        // no `model` on this step: a step's model means "this model answered" (models used, tokens)
+        steps.push({ tool: `llm.${kind}`, summary: `${lastReason}: trying the next model`, ms: now() - t0 });
+        continue;
+      }
     }
     const ms = now() - t0;
     if (r.finishReason === 'length') {
@@ -189,11 +244,13 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
       steps.push({ tool: `llm.${kind}`, summary: `${model}: reply cut off at ${MAX_COMPLETION_TOKENS} completion tokens, trying the next model`, ms, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
       continue;
     }
-    let parsed:ReturnType<typeof LlmOutZ.safeParse>;
-    try { parsed = LlmOutZ.safeParse(parseJsonObject(r.content)); } catch { parsed = LlmOutZ.safeParse(null); }
-    if (!parsed.success) {
+    let parsed:ReturnType<typeof LlmOutZ.safeParse>|null = null;
+    try { parsed = LlmOutZ.safeParse(parseJsonObject(r.content)); } catch { /* not JSON */ }
+    if (!parsed?.success) {
+      const issue = parsed?.error.issues[0];
+      const why = !parsed ? 'the reply is not JSON' : `${issue?.path.join('.') || 'reply'}: ${issue?.message ?? 'invalid'}`.slice(0, 120);
       lastReason = `${model} returned invalid JSON`;
-      steps.push({ tool: `llm.${kind}`, summary: `${model}: reply failed schema validation, trying the next model`, ms, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
+      steps.push({ tool: `llm.${kind}`, summary: `${model}: reply failed schema validation (${why}), trying the next model`, ms, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
       continue;
     }
     const hypotheses:Hypothesis[] = parsed.data.hypotheses.map((h, i) => ({
@@ -217,7 +274,7 @@ export async function llmGateway(kind:LlmKind, payload:DiagnosePayload, env:LlmE
     const headlineCandidates = (parsed.data.headlineCandidates ?? []).slice(0, 3).map(plain);
     steps.push({
       tool: `llm.${kind}`,
-      summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${model}${steps.length ? ' (after fallback)' : ''}${fixes.length ? `; plain-language fix: ${[...new Set(fixes)].slice(0, 4).join(', ')}` : ''}`,
+      summary: `${hypotheses.length} hypothes${hypotheses.length === 1 ? 'is' : 'es'} from ${model}${steps.some((x) => /trying the next model/.test(x.summary)) ? ' (after fallback)' : ''}${fixes.length ? `; plain-language fix: ${[...new Set(fixes)].slice(0, 4).join(', ')}` : ''}`,
       ms,
       model,
       tokensIn: r.tokensIn,

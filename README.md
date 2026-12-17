@@ -201,9 +201,13 @@ Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-1
 
 | Model | Latency | Prompt / completion tokens |
 |---|---|---|
-| openai/gpt-oss-120b | 1.7 s | 1,223 / 516 |
-| openai/gpt-oss-20b | 1.0 s | 1,223 / 315 |
-| qwen/qwen3.8-27b | 3.4 s | 1,258 / 1,412 (its hidden reasoning counts toward the 1,500 cap) |
+| openai/gpt-oss-120b | 1.7 s | 1,300 / 577 |
+| openai/gpt-oss-20b | 0.8 s | 1,300 / 405 |
+| qwen/qwen3.8-27b | 1.3 s | 1,312 / 489 (reasoning effort `none`, see below) |
+
+qwen/qwen3.8-27b runs with reasoning effort `none`. With `low`, its hidden reasoning could use up the 1,500-token completion cap: Groq then answered HTTP 400 `json_validate_failed` with no generation, or the reply was cut off. Both happened in testing on 2026-12-17.
+
+When a model fails, the agent log names the reason: the HTTP status, Groq's error code and message, or, when no HTTP response arrived, the network cause (for example `ENOTFOUND`, `ENETUNREACH`, `ETIMEDOUT`). The key is redacted from every message. A `json_validate_failed` reply whose generation still contains a valid answer is recovered instead of discarded.
 
 ---
 
@@ -255,7 +259,7 @@ Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-1
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
 - The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
-- The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.5K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. qwen/qwen3.8-27b's hidden reasoning used 1,412 of its 1,500 completion tokens in the smoke test, so a longer answer from it may be cut off; the gateway treats that as invalid and moves on.
+- The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.5K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. A reply cut off at the 1,500-token completion cap counts as invalid, and the gateway moves on.
 
 ## Tests
 

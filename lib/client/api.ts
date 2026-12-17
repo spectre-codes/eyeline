@@ -12,7 +12,7 @@ async function post<T>(path:string, body:unknown, timeoutMs:number): Promise<T|A
     return { error_code: 'internal', message: `Unexpected response (HTTP ${res.status})` };
   } catch (e) {
     const aborted = (e as Error).name === 'AbortError';
-    return { error_code: aborted ? 'timeout' : 'internal', message: aborted ? 'The request timed out.' : 'Network error: are you offline?' };
+    return { error_code: aborted ? 'timeout' : 'internal', message: aborted ? 'The request timed out.' : `Network error in the browser (${(e as Error).message || 'fetch failed'}): are you offline?` };
   } finally {
     clearTimeout(timer);
   }

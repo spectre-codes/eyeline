@@ -48,7 +48,7 @@ describe('llmGateway', () => {
     expect(r.hypotheses[0].evidenceMetricIds).toEqual(['M1']);
   });
 
-  it('qwen gets reasoning_format hidden; a 400 on reasoning params retries without them', async () => {
+  it('qwen gets reasoning_format hidden and no thinking; a 400 on reasoning params retries without them', async () => {
     const bodies:Record<string, unknown>[] = [];
     const fetchMock = (async (_url:string, init:RequestInit) => {
       const body = JSON.parse(String(init.body));
@@ -57,7 +57,7 @@ describe('llmGateway', () => {
       return reply(good);
     }) as unknown as typeof fetch;
     const r = await llmGateway('reflect', payload, { GROQ_API_KEY: 'k', GROQ_MODELS: 'qwen/qwen3.8-27b' }, fetchMock);
-    expect(bodies[0]).toMatchObject({ reasoning_format: 'hidden', reasoning_effort: 'low' });
+    expect(bodies[0]).toMatchObject({ reasoning_format: 'hidden', reasoning_effort: 'none' });
     expect(bodies[1]).not.toHaveProperty('reasoning_effort');
     expect('hypotheses' in r).toBe(true);
   });
@@ -98,6 +98,64 @@ describe('llmGateway', () => {
     expect(urls).toHaveLength(3);
     expect(urls.every((u) => u.startsWith('https://api.groq.com/'))).toBe(true);
     expect(r).toMatchObject({ fallback: 'offline', reason: 'LLM rate-limited' });
+  });
+});
+
+describe('llmGateway failure reporting (the real error reaches the agent log)', () => {
+  const KEY = 'gsk_TESTKEY0123456789abcdef';
+
+  it('a transport failure names the cause (ENOTFOUND…), not just "network"', async () => {
+    const fetchMock = (async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND api.groq.com' } }); }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: KEY }, fetchMock);
+    expect(r).toMatchObject({ fallback: 'offline' });
+    expect(r.steps).toHaveLength(3);
+    expect(r.steps[0].summary).toBe('openai/gpt-oss-120b failed (no HTTP response ENOTFOUND: fetch failed: getaddrinfo ENOTFOUND api.groq.com): trying the next model');
+    // failed steps carry no model: a step's model means "this model answered"
+    expect(r.steps.every((s) => s.model === undefined)).toBe(true);
+  });
+
+  it('an HTTP error shows status, Groq error code and message; the key never appears', async () => {
+    const fetchMock = (async () => new Response(JSON.stringify({ error: { message: `Invalid API Key ${KEY} for Bearer ${KEY}`, type: 'invalid_request_error', code: 'invalid_api_key' } }), { status: 401 })) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: KEY }, fetchMock);
+    expect(r.steps[0].summary).toMatch(/^openai\/gpt-oss-120b failed \(HTTP 401 invalid_api_key: Invalid API Key \[key\] for Bearer \[key\]\)/);
+    expect(JSON.stringify(r)).not.toContain(KEY);
+  });
+
+  it('a pasted key with a newline is trimmed; a non-ASCII character is reported and never sent', async () => {
+    const auth:string[] = [];
+    const ok = (async (_u:string, init:RequestInit) => { auth.push((init.headers as Record<string, string>).Authorization); return reply(good); }) as unknown as typeof fetch;
+    await llmGateway('diagnose', payload, { GROQ_API_KEY: `${KEY}\n` }, ok);
+    expect(auth).toEqual([`Bearer ${KEY}`]);
+    let calls = 0;
+    const never = (async () => { calls++; return reply(good); }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: 'gsk_TEST\u2019KEY0123456789' }, never);
+    expect(calls).toBe(0);
+    expect(r).toMatchObject({ fallback: 'offline', reason: 'GROQ_API_KEY is malformed' });
+    expect(r.steps[0].summary).toMatch(/non-ASCII/);
+  });
+
+  it('HTTP 400 json_validate_failed (JSON mode): the reply is salvaged from failed_generation', async () => {
+    const seen:string[] = [];
+    const fetchMock = (async (_u:string, init:RequestInit) => {
+      const body = JSON.parse(String(init.body)); seen.push(body.model);
+      return new Response(JSON.stringify({ error: { message: 'Failed to generate JSON. Please adjust your prompt.', type: 'invalid_request_error', code: 'json_validate_failed', failed_generation: '```json\n' + JSON.stringify(good) + '\n```' } }), { status: 400 });
+    }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: KEY, GROQ_MODELS: 'qwen/qwen3.8-27b' }, fetchMock);
+    expect(seen).toEqual(['qwen/qwen3.8-27b']); // no reasoning-param retry for a JSON failure
+    expect('hypotheses' in r).toBe(true);
+    expect(r.steps[0].summary).toMatch(/json_validate_failed\); recovered/);
+    expect(r.steps.at(-1)!.summary).not.toMatch(/after fallback/);
+  });
+
+  it('json_validate_failed with nothing usable moves on and says why', async () => {
+    const fetchMock = (async (_u:string, init:RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.model === 'qwen/qwen3.8-27b') return new Response(JSON.stringify({ error: { message: 'Failed to generate JSON.', code: 'json_validate_failed', failed_generation: 'Sure! Here are some ideas' } }), { status: 400 });
+      return reply(good);
+    }) as unknown as typeof fetch;
+    const r = await llmGateway('diagnose', payload, { GROQ_API_KEY: KEY, GROQ_MODELS: 'qwen/qwen3.8-27b,openai/gpt-oss-20b' }, fetchMock);
+    expect(r.steps[0].summary).toBe('qwen/qwen3.8-27b failed (HTTP 400 json_validate_failed: Failed to generate JSON.): trying the next model');
+    expect('hypotheses' in r).toBe(true);
   });
 });
 
