@@ -342,7 +342,9 @@ export async function runAgent(rawInput:AgentInput, deps:AgentDeps): Promise<Age
   if (!stopReason) {
     const budget = budgetLabel(llmCalls, llmAnswered, rounds);
     const okIds = new Set(allVariants.filter((v) => v.status === 'ok').map((v) => v.id));
-    const r = budgetStopReason(ending, budget, ctaStats.filter((st) => okIds.has(st.variantId)));
+    // copy variants pass guardrails and render, but are never scored by attention
+    const copyOnly = okIds.size > 0 && [...okIds].every((id) => allHyps.find((h) => h.id === variantHypothesis[id])?.kind === 'copy');
+    const r = budgetStopReason(ending, budget, ctaStats.filter((st) => okIds.has(st.variantId)), { copyOnly });
     stopReason = r.full;
     stopReasonBlind = r.blind;
     emit({ tool: 'agent.stop', summary: r.blind, ms: 0 });
@@ -397,11 +399,13 @@ export function stopRuleMetReason(stats:VariantCtaStats[], ruleText:string, afte
   };
 }
 
-export function budgetStopReason(ending:BudgetEnding, budget:string, stats:VariantCtaStats[]): { full:string; blind:string } {
+export function budgetStopReason(ending:BudgetEnding, budget:string, stats:VariantCtaStats[], opts:{ copyOnly?:boolean } = {}): { full:string; blind:string } {
   if (ending === 'no_render' || ending === 'nothing_scored' || !stats.length) {
     const why = ending === 'no_render'
       ? 'variants from an upload cannot be rendered on a live page, so none was scored'
-      : 'no variant passed the guardrails and rendered, so none was scored';
+      : opts.copyOnly
+        ? 'only copy changes passed the guardrails, and copy is never scored by attention'
+        : 'no variant passed the guardrails and rendered, so none was scored';
     const text = `Stopped (${budget}): ${why}. No attention evidence either way: test the CSS patch with the A/B plan.`;
     return { full: text, blind: text };
   }

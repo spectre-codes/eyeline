@@ -210,6 +210,8 @@ describe('budget stop reason', () => {
   });
   it('says there is no evidence when nothing could be scored', () => {
     expect(budgetStopReason('no_render', '1/2 rounds, offline rules', []).full).toMatch(/uploads? cannot be rendered.*No attention evidence either way/);
+    expect(budgetStopReason('nothing_scored', '1/2 LLM calls', []).full).toBe('Stopped (1/2 LLM calls): no variant passed the guardrails and rendered, so none was scored. No attention evidence either way: test the CSS patch with the A/B plan.');
+    expect(budgetStopReason('nothing_scored', '1/2 LLM calls', [], { copyOnly: true }).full).toBe('Stopped (1/2 LLM calls): only copy changes passed the guardrails, and copy is never scored by attention. No attention evidence either way: test the CSS patch with the A/B plan.');
   });
 });
 
