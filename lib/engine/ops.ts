@@ -2,11 +2,11 @@
 // Pure CSS only: no DOM cloning, no repositioning. Every rule targets one element's selector.
 import { COPY_OPS, OP_LABELS, type El, type Op, type OpId, type Variant } from '../contracts';
 import {
-  aaThreshold, adjustForContrast, bestTextOn, contrastRatio, parseColor, rgbToLab, toHex, type RGB,
+  aaThreshold, adjustForContrast, bestTextOn, contrastRatio, deltaE2000Rgb, parseColor, rgbToLab, toHex, type RGB,
 } from './color';
 
 /** A color/size change the guardrails must check (contrast + palette distance). */
-export type StyleChange = { elId:string; label:string; color?:string; bg?:string; fontPx?:number; newColors:string[] };
+export type StyleChange = { elId:string; label:string; color?:string; bg?:string; fontPx?:number; newColors:string[]; /** this op sets font-size */ resized?:boolean };
 export type BuiltVariant = Variant & { styleChanges:StyleChange[] };
 
 export type OpContext = {
@@ -60,6 +60,23 @@ export function pickEmphasisColor(cta:El, ctx:OpContext, rank = 1): { bg:RGB; te
   return fresh[rank - 1] ?? fresh[0] ?? null;
 }
 
+/**
+ * contrast_boost colour: brand palette FIRST (the palette colour closest in ΔE2000 to the current
+ * text colour that reaches AA on the element's background); only if none does, synthesize one by
+ * moving the current colour's lightness (which the palette guardrail may then reject).
+ */
+export function pickContrastColor(el:El, ctx:OpContext): { color:RGB|null; source:'palette'|'synthesized'; need:number }|null {
+  const fg = parseColor(el.color), bg = parseColor(el.bg);
+  if (!fg || !bg) return null;
+  const need = aaThreshold(el.fontPx);
+  const fromPalette = ctx.palette
+    .map(parseColor)
+    .filter((c):c is RGB => !!c && toHex(c) !== toHex(bg) && contrastRatio(c, bg) >= need)
+    .sort((a, b) => deltaE2000Rgb(a, fg) - deltaE2000Rgb(b, fg))[0];
+  if (fromPalette) return { color: fromPalette, source: 'palette', need };
+  return { color: adjustForContrast(fg, bg, need), source: 'synthesized', need };
+}
+
 function opCss(op:Op, el:El, ctx:OpContext): { css:string; change?:StyleChange; note?:string } {
   const sel = selectorFor(el);
   const p = op.params ?? {};
@@ -83,7 +100,7 @@ function opCss(op:Op, el:El, ctx:OpContext): { css:string; change?:StyleChange; 
       const padX = Math.min(64, Math.max(10, (w - textW) / 2));
       return {
         css: `${sel} {\n  font-size: ${px(f * 1.1)} !important;\n  padding: ${px(padY * 1.25)} ${px(padX * 1.25)} !important;\n}`,
-        change: { elId: el.id, label: elLabel(el), color: el.color, bg: el.bg, fontPx: f * 1.1, newColors: [] },
+        change: { elId: el.id, label: elLabel(el), color: el.color, bg: el.bg, fontPx: f * 1.1, newColors: [], resized: true },
       };
     }
     case 'whitespace_isolation': {
@@ -99,20 +116,44 @@ function opCss(op:Op, el:El, ctx:OpContext): { css:string; change?:StyleChange; 
     case 'declutter_above_fold':
       return { css: `${sel} {\n  visibility: hidden !important;\n}` };
     case 'contrast_boost': {
-      const fg = parseColor(el.color), bg = parseColor(el.bg);
-      if (!fg || !bg) return { css: '', note: `unknown colours on ${elLabel(el)}` };
-      const need = aaThreshold(el.fontPx);
-      const fixed = adjustForContrast(fg, bg, need);
-      if (!fixed) return { css: '', note: `no lightness reaches ${need}:1 on ${elLabel(el)}` };
-      const color = toHex(fixed);
+      const pick = pickContrastColor(el, ctx);
+      if (!pick) return { css: '', note: `unknown colours on ${elLabel(el)}` };
+      if (!pick.color) return { css: '', note: `no lightness reaches ${pick.need}:1 on ${elLabel(el)}` };
+      const color = toHex(pick.color);
+      const why = pick.source === 'palette'
+        ? `brand palette colour closest to the current text that reaches ${pick.need}:1`
+        : `synthesized: no brand palette colour reaches ${pick.need}:1 on this background`;
       return {
-        css: `${sel} {\n  color: ${color} !important;\n}`,
+        css: `${sel} {\n  color: ${color} !important; /* ${why} */\n}`,
         change: { elId: el.id, label: elLabel(el), color, bg: el.bg, fontPx: el.fontPx, newColors: [color] },
       };
     }
     case 'headline_rewrite':
       return { css: '' };
   }
+}
+
+/**
+ * One effective style per element: later ops override earlier ones (same as the CSS cascade, since
+ * every rule is !important on the same selector and later rules win). Guardrails then check the
+ * colours the visitor will actually see, e.g. cta_scale + cta_emphasis is checked on the NEW colours.
+ */
+export function mergeStyleChanges(changes:StyleChange[]): StyleChange[] {
+  const byEl = new Map<string, StyleChange>();
+  for (const c of changes) {
+    const prev = byEl.get(c.elId);
+    if (!prev) { byEl.set(c.elId, { ...c, newColors: [...c.newColors] }); continue; }
+    const recoloured = c.newColors.length > 0;
+    byEl.set(c.elId, {
+      ...prev,
+      color: recoloured ? c.color ?? prev.color : prev.newColors.length ? prev.color : c.color ?? prev.color,
+      bg: recoloured ? c.bg ?? prev.bg : prev.newColors.length ? prev.bg : c.bg ?? prev.bg,
+      fontPx: c.resized ? c.fontPx : prev.resized ? prev.fontPx : c.fontPx ?? prev.fontPx,
+      resized: prev.resized || c.resized,
+      newColors: [...new Set([...prev.newColors, ...c.newColors])],
+    });
+  }
+  return [...byEl.values()];
 }
 
 /** Build a variant from ≤ 3 ops. Status starts 'ok'; guardrails may reject it afterwards. */
@@ -144,7 +185,7 @@ export function buildVariant(id:string, ops:Op[], ctx:OpContext): BuiltVariant {
     reasons: empty ? [...reasons, 'no applicable change'] : reasons,
     css: cssParts.join('\n\n'),
     textChanges,
-    styleChanges,
+    styleChanges: mergeStyleChanges(styleChanges),
   };
 }
 

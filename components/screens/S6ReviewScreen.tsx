@@ -12,6 +12,7 @@ import type {
 } from '@/lib/contracts';
 import { METRIC, OP_LABELS } from '@/lib/contracts';
 import { topScoredVariant } from '@/lib/agent/run';
+import { formatRelPct } from '@/lib/engine/ctaStats';
 import { reasonQuality } from '@/lib/run/session';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import { formatTimeShort } from '../TopBar';
@@ -49,6 +50,14 @@ type DraftDecision = {
 };
 
 const opKey = (variantId: string, opId: OpId, idx: number) => `${variantId}::${opId}::${idx}`;
+
+/** CTA relative-change label from agent.ctaStats: one rounding rule (|Δ| < 0.005 pp → "no change"). */
+function ctaRelLabel(agent: AgentResult, variantId: string, suffix = 'CTA'): string {
+  const st = agent.ctaStats?.find((s) => s.variantId === variantId);
+  if (st) return st.noChange ? `${suffix}: no change` : `${formatRelPct(st)} ${suffix}`;
+  const rel = agent.scores.find((s) => s.variantId === variantId)?.deltas.M1_rel ?? 0;
+  return rel === 0 ? `${suffix}: no change` : `${rel > 0 ? '+' : '−'}${Math.abs(Math.round(rel * 100))}% ${suffix}`;
+}
 
 function formatMetricVal(value: number, unit?: string): string {
   if (!unit) return String(value);
@@ -504,8 +513,7 @@ export function S6ReviewScreen({
                       >
                         <span className="font-semibold">{sc.variantId.toUpperCase()}</span>
                         <span className={`font-mono ${rel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {rel >= 0 ? '+' : ''}
-                          {Math.round(rel * 100)}% CTA
+                          {ctaRelLabel(agent, sc.variantId)}
                         </span>
                         {isTop && (
                           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200">
@@ -551,8 +559,7 @@ export function S6ReviewScreen({
                             : 'bg-rose-500/15 text-rose-300'
                         }`}
                       >
-                        {activeScore.deltas.M1_rel >= 0 ? '+' : ''}
-                        {Math.round(activeScore.deltas.M1_rel * 100)}% rel CTA
+                        {ctaRelLabel(agent, activeScore.variantId, 'rel CTA')}
                       </span>
                     )}
                   </div>
@@ -759,8 +766,7 @@ export function S6ReviewScreen({
                         (sc.deltas.M1_rel ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                       }`}
                     >
-                      {(sc.deltas.M1_rel ?? 0) >= 0 ? '+' : ''}
-                      {Math.round((sc.deltas.M1_rel ?? 0) * 100)}% CTA
+                      {ctaRelLabel(agent, sc.variantId)}
                     </span>
                   ) : (
                     <span className="text-xs text-zinc-500">

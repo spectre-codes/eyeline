@@ -3,7 +3,10 @@
 //   2. build variants (≤ 3 ops each) → pre-render guardrails (contrast, palette, copy)
 //   3. render survivors live (URL runs only) → layout guardrail → re-run the model → VariantScore
 //      (kept in memory, NOT shown until the review gate)
-//   4. if no attention variant improves M1 by ≥ 20% relative → reflect once → one more round. Stop.
+//   4. stop rule (STOP_RULE): stop if the best variant's CTA fair share is ≥ 1.0, or it is ≥ +20 %
+//      relative AND gains ≥ +0.15 fair share; else reflect once → one more round. Stop.
+//   0. healthy page: if the ORIGINAL CTA already gets ≥ its fair share (≥ 1.0) and passes contrast,
+//      the agent proposes nothing ("not worth an A/B test") and makes no LLM or render call.
 // Budget: ≤ 2 LLM calls, ≤ 2 render calls, ≤ 90 s.
 import {
   COPY_OPS, METRIC, METRIC_IDS, OP_IDS, isApiError,
@@ -18,6 +21,24 @@ import { offlineDiagnose } from '../engine/offlineRules';
 import { buildVariant, toVariant, type OpContext } from '../engine/ops';
 
 export const AGENT_BUDGET = { llmCalls: 2, renderCalls: 2, ms: 90_000, improvement: 0.2 } as const;
+
+/**
+ * "+20 % relative" alone is meaningless on a 0.16 % base, so the stop rule also asks for an absolute
+ * gain in fair share (CTA attention share ÷ CTA area share; 1.0 = attention-neutral).
+ */
+export const STOP_RULE = { fairShare: 1.0, relativePct: 20, fairShareGain: 0.15 } as const;
+export const HEALTHY_REASON = 'CTA already gets at least its fair share; not worth an A/B test';
+
+/** A variant that is not worse than the original and reaches fair share, or clearly gains. */
+export function meetsStopRule(s:VariantCtaStats): boolean {
+  if (s.fairShareAfter >= STOP_RULE.fairShare && s.fairShareAfter >= s.fairShareBefore) return true;
+  return s.relChangePct >= STOP_RULE.relativePct && s.fairShareAfter - s.fairShareBefore >= STOP_RULE.fairShareGain - 1e-9;
+}
+
+/** Healthy original: fair share ≥ 1.0 AND the CTA text passes WCAG AA contrast (M5 measured and passing). */
+export function isHealthyBaseline(baselineFairShare:number, metrics:{ id:string; pass?:boolean }[]): boolean {
+  return baselineFairShare >= STOP_RULE.fairShare && metrics.find((m) => m.id === METRIC.cta_contrast)?.pass === true;
+}
 
 export type PerceiveFn = (shot:Shot, ctx:{ durationS:DurationS; viewport:Viewport; elements:El[]; ctaElId:string; mobileElements?:El[] }) => Promise<Perception>;
 
@@ -234,6 +255,23 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
     return variants;
   }
 
+  // ── healthy page: nothing worth testing (only when the measured numbers say so) ──
+  if (isHealthyBaseline(baselineFairShare, input.baseline.metrics)) {
+    const m5 = input.baseline.metrics.find((m) => m.id === METRIC.cta_contrast)!;
+    outcome = 'healthy';
+    stopReason = HEALTHY_REASON;
+    emit({ tool: 'agent.stop', summary: `${HEALTHY_REASON} (fair share ${baselineFairShare.toFixed(2)} ≥ ${STOP_RULE.fairShare.toFixed(1)}, contrast ${m5.value}:1 passes AA)`, ms: 0 });
+    emit({ tool: 'agent.done', summary: `No experiment proposed: 0 LLM calls, 0 render calls, ${Math.round((now() - t0) / 100) / 10}s`, ms: Math.round(now() - t0) });
+    return {
+      result: {
+        mode, hypotheses: [], headlineCandidates, variants: [], scores: [], steps, variantHypothesis: {}, rounds: 0,
+        llmModels, tokens: { in: 0, out: 0 }, notes, ctaStats: [], baselineFairShare, outcome, stopReason, replay: null,
+      },
+      variantPerceptions: {},
+      variantElements: {},
+    };
+  }
+
   // ── round 1 ──
   const payload = buildDiagnosePayload(input, viewport);
   const h1 = await think('diagnose', payload, 'h', 1, []);
@@ -244,13 +282,11 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
   let rounds = 1;
 
   // ── reflection (once) ──
-  const improved = scores.some((s) => {
-    const v = allVariants.find((x) => x.id === s.variantId);
-    return v?.status === 'ok' && (s.deltas.M1_rel ?? 0) >= AGENT_BUDGET.improvement;
-  });
+  const improved = ctaStats.some((st) => allVariants.find((x) => x.id === st.variantId)?.status === 'ok' && meetsStopRule(st));
+  const ruleText = `fair share ≥ ${STOP_RULE.fairShare.toFixed(1)}, or ≥ +${STOP_RULE.relativePct}% relative with ≥ +${STOP_RULE.fairShareGain} fair share`;
   const anyScored = scores.length > 0;
   if (!aborted() && deps.render && anyScored && !improved && timeLeft() > 30_000) {
-    emit({ tool: 'agent.reflect', summary: `No variant raised CTA share (M1) by ≥ ${AGENT_BUDGET.improvement * 100}%: reflecting once`, ms: 0 });
+    emit({ tool: 'agent.reflect', summary: `No variant met the stop rule (${ruleText}): reflecting once`, ms: 0 });
     const tried = r1.map((v) => ({ variantId: v.id, ops: v.ops, status: v.status, reasons: v.reasons, deltas: scores.find((s) => s.variantId === v.id)?.deltas }));
     const h2 = await think('reflect', { ...payload, tried }, 'r', 2, r1);
     const fresh = h2.filter((h) => !allHyps.some((x) => JSON.stringify(x.ops) === JSON.stringify(h.ops)));
@@ -262,7 +298,8 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
       emit({ tool: 'agent.reflect', summary: 'Reflection produced no new experiment: stopping', ms: 0 });
     }
   } else if (improved) {
-    emit({ tool: 'agent.stop', summary: `A variant raised CTA attention by ≥ ${AGENT_BUDGET.improvement * 100}% (details hidden until your review): no reflection needed`, ms: 0 });
+    stopReason = `A variant met the stop rule (${ruleText}); details hidden until your review`;
+    emit({ tool: 'agent.stop', summary: `${stopReason}: no reflection needed`, ms: 0 });
   }
 
   const llmUsed = steps.filter((s) => s.tool.startsWith('llm.') && s.model).length;

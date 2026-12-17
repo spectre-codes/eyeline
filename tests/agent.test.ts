@@ -1,7 +1,8 @@
 // Agent orchestrator with fake deps: budgets, reflection, upload mode, guardrails, copy ops unscored.
 import { describe, expect, it } from 'vitest';
 import type { CaptureOut, El, GoalContract, Perception, RenderReq } from '@/lib/contracts';
-import { runAgent, type AgentDeps } from '@/lib/agent/run';
+import { HEALTHY_REASON, meetsStopRule, runAgent, type AgentDeps } from '@/lib/agent/run';
+import { buildVariant, pickContrastColor } from '@/lib/engine/ops';
 import { buildPerception } from '@/lib/engine/perceive';
 import { normalizeSum } from '@/lib/engine/model';
 
@@ -52,7 +53,7 @@ describe('runAgent', () => {
     expect(rejected.every((v) => !v.shot)).toBe(true);
   });
 
-  it('stops after round 1 when a variant raises CTA share by ≥ 20%', async () => {
+  it('stops after round 1 when a variant meets the stop rule (fair share ≥ 1.0)', async () => {
     const { d, calls } = deps({ perceive: async () => perceptionAt(180, 440) });
     const { result } = await runAgent({ goal, capture, baseline: perceptionAt(1000, 400) }, d);
     expect(calls.render).toBe(1);
@@ -91,4 +92,68 @@ describe('runAgent', () => {
     expect(byHyp('h3').status).toBe('rejected');
     expect(byHyp('h3').reasons.join(' ')).toMatch(/SOC 2|hurry/);
   });
+
+  it('+20 % relative on a tiny base is NOT enough: needs +0.15 fair share too → reflects', async () => {
+    // baseline attention far from the CTA; the variant moves it slightly closer: big relative, tiny absolute
+    // CTA share ≈ 0.1 % (fair share ≈ 0.14) → ≈ 0.16 %: about +60 % relative, but only ≈ +0.09 fair share
+    const { d, calls } = deps({ perceive: async () => perceptionAt(525, 442) });
+    const { result } = await runAgent({ goal, capture, baseline: perceptionAt(545, 442) }, d);
+    const st = result.ctaStats[0];
+    expect(st.relChangePct).toBeGreaterThanOrEqual(20);
+    expect(st.fairShareAfter - st.fairShareBefore).toBeLessThan(0.15);
+    expect(meetsStopRule(st)).toBe(false);
+    expect(calls.render).toBe(2);
+    expect(result.rounds).toBe(2);
+    expect(result.outcome).toBe('experiments');
+  });
+
+  it('healthy page (fair share ≥ 1.0 AND contrast passes): no experiment, no LLM/render call', async () => {
+    const okEls = els.map((e) => (e.id === 'cta' ? { ...e, color: '#ffffff', bg: '#1d4ed8' } : e));
+    const base = perceptionAt(180, 442, okEls);
+    const { d, calls } = deps();
+    const { result } = await runAgent({ goal, capture: { ...capture, elements: { desktop: okEls, mobile: [] } }, baseline: base }, d);
+    expect(result.baselineFairShare).toBeGreaterThanOrEqual(1);
+    expect(result.outcome).toBe('healthy');
+    expect(result.stopReason).toBe(HEALTHY_REASON);
+    expect(result.steps.find((s) => s.tool === 'agent.stop')!.summary).toContain(HEALTHY_REASON);
+    expect(result.variants).toHaveLength(0);
+    expect(calls).toEqual({ llm: 0, render: 0, perceive: 0 });
+  });
+
+  it('a big fair share with FAILING contrast is not healthy: the agent still experiments', async () => {
+    const { d, calls } = deps();
+    const { result } = await runAgent({ goal, capture, baseline: perceptionAt(180, 442) }, d);
+    expect(result.baselineFairShare).toBeGreaterThanOrEqual(1);
+    expect(result.outcome).toBe('experiments');
+    expect(calls.llm).toBeGreaterThan(0);
+  });
 });
+
+describe('contrast_boost', () => {
+  const cta = els.find((e) => e.id === 'cta')!;
+  it('uses a brand palette colour first when one reaches AA (no palette-guardrail rejection)', () => {
+    const pick = pickContrastColor(cta, { elements: els, palette: capture.palette });
+    expect(pick?.source).toBe('palette');
+    const v = buildVariant('v', [{ opId: 'contrast_boost', targetElId: 'cta' }], { elements: els, palette: capture.palette });
+    expect(v.css).toMatch(/brand palette colour/);
+  });
+  it('synthesizes a colour only when no palette colour reaches AA', () => {
+    const pick = pickContrastColor(cta, { elements: els, palette: ['#fbf6ef', '#f8c645'] });
+    expect(pick?.source).toBe('synthesized');
+    expect(pick?.color).not.toBeNull();
+  });
+});
+
+describe('guardrails see the effective style of a combined variant', () => {
+  it('cta_scale + cta_emphasis is checked on the NEW colours (not rejected for the old 2.3:1)', () => {
+    const v = buildVariant('v', [{ opId: 'cta_scale', targetElId: 'cta' }, { opId: 'cta_emphasis', targetElId: 'cta' }], { elements: els, palette: capture.palette });
+    expect(v.styleChanges).toHaveLength(1);
+    expect(v.styleChanges[0].color).not.toBe('#b3a291');
+    expect(v.styleChanges[0].fontPx).toBeCloseTo(16.5, 5);
+  });
+  it('cta_scale alone still keeps (and is judged on) the failing original colours', () => {
+    const v = buildVariant('v', [{ opId: 'cta_scale', targetElId: 'cta' }], { elements: els, palette: capture.palette });
+    expect(v.styleChanges[0].color).toBe('#b3a291');
+  });
+});
+

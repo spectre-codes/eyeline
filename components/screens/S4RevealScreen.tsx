@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import type { BetResult, CaptureOut, Click, DurationS, El, Perception, Viewport } from '@/lib/contracts';
+import { formatSharePct } from '@/lib/engine/ctaStats';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
 import type { PerceptionCache } from '../types';
 import {
@@ -430,7 +431,7 @@ export function S4RevealScreen({
                         ) : null}
                       </span>
                       <span className="shrink-0 font-mono text-xs text-zinc-200">
-                        {pct < 0.1 ? pct.toFixed(2) : pct.toFixed(1)}%
+                        {formatSharePct(pct)}
                       </span>
                     </div>
                     <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
