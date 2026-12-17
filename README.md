@@ -185,7 +185,23 @@ Notes for the screens:
 | Model-predicted CTA change of the best variant (offline rules, desktop 1 s) | Brewly v1 (`cta_emphasis` + whitespace): +84 %, fair share 0.21 → 0.38. Its v3 `contrast_boost` now uses the brand red `#d13520` (4.61:1), so it passes; the old synthesized colour was rejected for ΔE 24.7. Ledgerly v4 (hero dampen + declutter): +34 %, fair share 0.41 → 0.56, after one reflection round. Pulse v1 (whitespace + scale): +50 %, fair share 0.91 → 1.05. These are **model predictions, not conversions.** |
 | Pulse (control) baseline, desktop 1 s | Fair share 0.907, CTA rank 4 of 6, contrast 7.9:1 (passes). Below 1.0, so the "healthy page" outcome does **not** apply. At 3 s the fair share is 1.25. |
 
-LLM-mode token counts are recorded per call from Groq's `usage` field and shown in the agent log/HUD. This build was tested without a Groq key, so no LLM token figures are claimed here.
+**LLM mode (Groq free tier, recorded 2026-12-17; token counts from Groq's `usage` field):**
+
+| Demo (`run.json`) | Model(s) | LLM calls | Tokens (prompt / completion) | LLM latency | Rounds | Best variant (model prediction) |
+|---|---|---|---|---|---|---|
+| Brewly | gpt-oss-120b | 1 | 1,223 / 379 | 1.7 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale` + whitespace: +206 %, fair share 0.21 → 0.48 |
+| Ledgerly | gpt-oss-120b | 2 | 3,559 / 877 | 3.0 s | 2 (reflected) | v4 whitespace + `cta_scale`: +36 %, fair share 0.41 → 0.47 |
+| Pulse | gpt-oss-120b | 1 | 1,128 / 416 | 2.5 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale`: +63 %, fair share 0.91 → 1.16 |
+
+The offline-rules recording of each page is in `run-offline.json` (0 tokens). **No variant was rejected by a guardrail in any of the six recorded runs.** Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
+
+Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-17): all three models returned valid JSON with `finish_reason: stop`.
+
+| Model | Latency | Prompt / completion tokens |
+|---|---|---|
+| openai/gpt-oss-120b | 1.7 s | 1,223 / 516 |
+| openai/gpt-oss-20b | 1.0 s | 1,223 / 315 |
+| qwen/qwen3.8-27b | 3.4 s | 1,258 / 1,412 (its hidden reasoning counts toward the 1,500 cap) |
 
 ---
 
@@ -194,7 +210,7 @@ LLM-mode token counts are recorded per call from Groq's `usage` field and shown 
 | Tool / model | Provider | Role | Plan | Per run |
 |---|---|---|---|---|
 | Foveacast V3 (MSI-Net fine-tuned on UEyes), INT8 ONNX | open weights: code + weights MIT ([Foveacast](https://github.com/khawkins98/Foveacast), [training release](https://github.com/khawkins98/foveacast-training)); MSI-Net MIT; UEyes CC BY 4.0 | attention prediction, in the browser | open-weight, local CPU (WASM) | 0 tokens. 1 inference per map: baseline maps + 1 per rendered variant |
-| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. **Not verified in this build:** no Groq key was available, so `lib/llmVerified.json` is empty and the in-app disclosure lists no LLM model. |
+| Groq chain `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` | Groq | diagnose + reflect; on a 429 or error, the next model immediately | free tier | ≤ 2 calls; prompt ≈ 2,000 tokens max, ≤ 1,500 completion tokens, reasoning effort low. All three models were verified by a live smoke test on 2026-12-17 (`lib/llmVerified.json`). The recorded demo runs used gpt-oss-120b only: 1,544–4,436 tokens per run. |
 | Offline rules | ours | used when no LLM is available | n/a | 0 tokens |
 | Playwright + `@sparticuz/chromium` | open source | page capture and variant rendering | Vercel free plan | 1 capture + ≤ 2 render sessions |
 
@@ -237,7 +253,7 @@ LLM-mode token counts are recorded per call from Groq's `usage` field and shown 
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
 - The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
-- The Groq models were not smoke-tested in this build (no key). Run `npx tsx scripts/dev/llm-smoke.ts` with a key before claiming them.
+- The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.4K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. qwen/qwen3.8-27b's hidden reasoning used 1,412 of its 1,500 completion tokens in the smoke test, so a longer answer from it may be cut off; the gateway treats that as invalid and moves on.
 
 ## Tests
 

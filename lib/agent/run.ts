@@ -12,10 +12,10 @@ import {
   COPY_OPS, METRIC, METRIC_IDS, OP_IDS, isApiError,
   type AgentResult, type AgentStep, type CaptureOut, type DiagnosePayload, type El, type GoalContract,
   type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
-  type Variant, type VariantCtaStats, type VariantScore, type Viewport, type DurationS,
+  type Variant, type VariantCtaStats, type VariantWithChecks, type VariantScore, type Viewport, type DurationS,
 } from '../contracts';
 import { ctaStatsFor, fairShareOf, roundPct } from '../engine/ctaStats';
-import { checkLayout, preRenderGuard, withGuard } from '../engine/guardrails';
+import { checkLayout, preRenderGuard, withGuard, withLayoutNa } from '../engine/guardrails';
 import { metricDeltas, metricValue } from '../engine/metrics';
 import { offlineDiagnose } from '../engine/offlineRules';
 import { buildVariant, toVariant, type OpContext } from '../engine/ops';
@@ -169,7 +169,7 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
   }
 
   const allHyps:Hypothesis[] = [];
-  const allVariants:Variant[] = [];
+  const allVariants:VariantWithChecks[] = [];
   const scores:VariantScore[] = [];
   const ctaStats:VariantCtaStats[] = [];
   const variantPerceptions:Record<string, Perception> = {};
@@ -314,7 +314,7 @@ export async function runAgent(input:AgentInput, deps:AgentDeps): Promise<AgentO
 
   return {
     result: {
-      mode, hypotheses: allHyps, headlineCandidates, variants: allVariants, scores, steps, variantHypothesis, rounds,
+      mode, hypotheses: allHyps, headlineCandidates, variants: allVariants.map(withLayoutNa), scores, steps, variantHypothesis, rounds,
       llmModels, tokens: { in: tokensIn, out: tokensOut }, notes,
       ctaStats, baselineFairShare, outcome, stopReason, replay: null,
     },

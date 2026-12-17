@@ -91,6 +91,21 @@ describe('runAgent', () => {
     expect(result.scores.find((s) => s.variantId === byHyp('h2').id)).toBeUndefined();
     expect(byHyp('h3').status).toBe('rejected');
     expect(byHyp('h3').reasons.join(' ')).toMatch(/SOC 2|hurry/);
+    // the rejection is backed by measured rows, and every variant has a full set of checks
+    const h3 = byHyp('h3').guardChecks!;
+    expect(h3.find((c) => c.check === 'grounding')).toMatchObject({ value: 1, limit: 0, result: 'fail' });
+    expect(h3.find((c) => c.check === 'dark_patterns')).toMatchObject({ value: 1, limit: 0, result: 'fail' });
+    expect(h3.filter((c) => c.check.startsWith('layout_')).every((c) => c.result === 'n/a' && /rejected before render/.test(c.detail ?? ''))).toBe(true);
+    expect(byHyp('h2').guardChecks!.find((c) => c.check === 'grounding')).toMatchObject({ value: 0, result: 'pass' });
+    for (const v of result.variants) {
+      const kinds = new Set(v.guardChecks!.map((c) => c.check));
+      for (const k of ['contrast', 'palette', 'copy_length', 'dark_patterns', 'grounding', 'layout_viewport', 'layout_overlap'] as const) expect(kinds.has(k)).toBe(true);
+    }
+    // a rendered style variant carries the measured layout and its contrast ratio
+    const h1 = byHyp('h1').guardChecks!;
+    expect(h1.find((c) => c.check === 'layout_viewport')).toMatchObject({ result: 'pass', detail: 'yes' });
+    expect(h1.find((c) => c.check === 'contrast')!.value).toBeGreaterThanOrEqual(4.5);
+    expect(h1.find((c) => c.check === 'dark_patterns')).toMatchObject({ result: 'n/a', value: null });
   });
 
   it('+20 % relative on a tiny base is NOT enough: needs +0.15 fair share too → reflects', async () => {

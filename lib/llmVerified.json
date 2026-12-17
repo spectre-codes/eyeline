@@ -1,4 +1,35 @@
 {
-  "verifiedAt": null,
-  "models": []
+  "verifiedAt": "2026-12-17T14:54:53.294Z",
+  "models": [
+    {
+      "model": "openai/gpt-oss-120b",
+      "ok": true,
+      "status": "OK valid JSON",
+      "latencyMs": 1746,
+      "promptTokens": 1223,
+      "completionTokens": 516,
+      "finishReason": "stop",
+      "hypotheses": 3
+    },
+    {
+      "model": "openai/gpt-oss-20b",
+      "ok": true,
+      "status": "OK valid JSON",
+      "latencyMs": 950,
+      "promptTokens": 1223,
+      "completionTokens": 315,
+      "finishReason": "stop",
+      "hypotheses": 3
+    },
+    {
+      "model": "qwen/qwen3.8-27b",
+      "ok": true,
+      "status": "OK valid JSON",
+      "latencyMs": 3421,
+      "promptTokens": 1258,
+      "completionTokens": 1412,
+      "finishReason": "stop",
+      "hypotheses": 3
+    }
+  ]
 }

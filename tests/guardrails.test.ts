@@ -91,3 +91,32 @@ describe('ops + offline rules', () => {
     expect(preRenderGuard(v, palette, pageText).ok).toBe(false);
   });
 });
+
+describe('guardrail rows carry the measured values', () => {
+  it('contrast: floored ratio and the AA limit; the number never contradicts the verdict', () => {
+    // #767676 on white = 4.54:1 (passes AA); #777777 on white = 4.48:1 (fails)
+    const pass = checkStyle([{ elId: 'cta', label: "'Start'", color: '#767676', bg: '#ffffff', fontPx: 16, newColors: [] }], []);
+    expect(pass.checks[0]).toMatchObject({ check: 'contrast', value: 4.54, limit: 4.5, result: 'pass', detail: '#767676 on #ffffff at 16px' });
+    const fail = checkStyle([{ elId: 'cta', label: "'Start'", color: '#777777', bg: '#ffffff', fontPx: 16, newColors: [] }], []);
+    expect(fail.checks[0]).toMatchObject({ check: 'contrast', value: 4.47, limit: 4.5, result: 'fail' });
+    expect(fail.reasons[0]).toBe("contrast 4.4 < 4.5 on 'Start'");
+  });
+  it('palette: ΔE to the nearest brand colour (rounded up), n/a for black/white or no palette', () => {
+    const r = checkStyle([{ elId: 'cta', label: "'Start'", color: '#000000', bg: '#ffffff', fontPx: 16, newColors: ['#1f3a5f', '#ff00ff', '#000000'] }], ['#1f3a5f', '#ffffff']);
+    const pal = r.checks.filter((c) => c.check === 'palette');
+    expect(pal[0]).toMatchObject({ value: 0, limit: 12, result: 'pass', detail: 'nearest brand colour #1f3a5f' });
+    expect(pal[1].result).toBe('fail');
+    expect(pal[1].value!).toBeGreaterThan(12);
+    expect(r.reasons.some((x) => x.includes(`ΔE ${pal[1].value!.toFixed(1)}`))).toBe(true);
+    expect(pal[2]).toMatchObject({ result: 'n/a', detail: 'pure black/white text is exempt' });
+    expect(checkStyle([{ elId: 'cta', label: 'x', newColors: ['#ff00ff'] }], []).checks[0]).toMatchObject({ result: 'n/a', detail: 'no brand palette captured' });
+  });
+  it('dark patterns count every hit; grounding counts ungrounded claims', () => {
+    expect(checkDarkPatterns('Hurry: last chance, act now').checks[0]).toMatchObject({ value: 3, limit: 0, result: 'fail' });
+    expect(checkDarkPatterns('Fresh coffee, delivered').checks[0]).toMatchObject({ value: 0, result: 'pass' });
+    expect(checkGrounding('SOC 2 coffee from $9, every 2 weeks', pageText).checks[0]).toMatchObject({ value: 2, limit: 0, result: 'fail' });
+    expect(checkCopy('Fresh coffee from Brewly', pageText).checks.map((c) => [c.check, c.value, c.result])).toEqual([
+      ['copy_length', 4, 'pass'], ['dark_patterns', 0, 'pass'], ['grounding', 0, 'pass'],
+    ]);
+  });
+});

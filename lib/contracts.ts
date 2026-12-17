@@ -179,6 +179,31 @@ export type ReplayInfo = {
   llmLatencyMs?:number;
 };
 
+// ── guardrails: one measured row per check per variant ──
+export type GuardCheckId =
+  | 'contrast'        // (a) WCAG AA on each changed text element: value = contrast ratio (floored to 2 dp), limit = 4.5 or 3
+  | 'palette'         // (b) each new colour: value = ΔE2000 to the nearest brand colour (rounded up to 1 dp), limit = 12
+  | 'copy_length'     // new headline copy: value = word count, limit = 12
+  | 'dark_patterns'   // (c) new copy: value = hits (manipulative phrases + shouting), limit = 0
+  | 'grounding'       // (d) new copy: value = claims not found in the page text, limit = 0
+  | 'layout_viewport' // (e) post-render: CTA still inside the first screen (yes/no, value null)
+  | 'layout_overlap'; // (e) post-render: CTA does not overlap the headline (yes/no, value null)
+export type GuardCheck = {
+  check:GuardCheckId;
+  /** what was checked: element label, "label #hex", or the new copy */
+  target:string;
+  /** measured number (see GuardCheckId); null for yes/no checks and for 'n/a' */
+  value:number|null;
+  /** the limit `value` was compared with; null for yes/no checks */
+  limit:number|null;
+  /** 'n/a' = the check did not apply (style-only variant, not rendered, no palette captured, black/white text) */
+  result:'pass'|'fail'|'n/a';
+  /** e.g. "#d13520 on #fbf6ef at 15px", "nearest brand colour #c0392b", "hits: 'hurry'", "ungrounded: 'SOC 2'" */
+  detail?:string;
+};
+/** A variant plus every guardrail measurement taken on it (pre-render a–d, post-render e). */
+export type VariantWithChecks = Variant & { guardChecks?:GuardCheck[] };
+
 /** 'healthy' = the CTA already gets at least its fair share and passes contrast: no experiment proposed. */
 export type AgentOutcome = 'experiments'|'healthy';
 
@@ -187,7 +212,8 @@ export type AgentResult = {
   mode:'llm'|'offline';
   hypotheses:Hypothesis[];
   headlineCandidates:string[];
-  variants:Variant[];
+  /** each variant carries `guardChecks` (one row per guardrail check, with the measured value) */
+  variants:VariantWithChecks[];
   /** hidden from the UI until the review gate ("Reveal scores") */
   scores:VariantScore[];
   steps:AgentStep[];
