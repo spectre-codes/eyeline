@@ -42,6 +42,7 @@ export function backfillDemoRun(run:DemoRun): DemoRun {
     const stop = a.steps.find((s) => s.tool === 'agent.stop');
     if (stop) a.stopReason = stop.summary;
   }
-  if (a.replay === undefined) a.replay = replayInfoFrom(a, run.generatedAt);
+  // a bundled demo is always a recorded run: never null
+  if (!a.replay) a.replay = replayInfoFrom(a, run.generatedAt);
   return run;
 }

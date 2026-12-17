@@ -131,10 +131,20 @@ Notes for the screens:
 ## How the numbers are made
 
 - **Attention model:** Foveacast V3 = MSI-Net fine-tuned on the UEyes UI eye-tracking dataset. There is one ONNX file per viewing duration (1 s "first glance", 3 s). We ship the **INT8** export, 31.7 MB per file.
-  - Foveacast's release notes report test-split CC 0.587 (1 s) and 0.706 (3 s), the same as fp32 within 0.001. This is the author's measurement, not ours.
-  - Input is 320×240 RGB (0–255), with an aspect-preserving letterbox (pad value 126), ported from Foveacast's source. We crop the letterbox from the output and resample to the first screen, so the map sums to 1.
+  - Upstream accuracy on the held-out UEyes test split (108 images), copied from foveacast-training's README and `docs/training-guide.md`. This is the author's measurement, not ours:
+
+    | model | 1 s CC / KLD / NSS | 3 s CC / KLD / NSS |
+    |---|---|---|
+    | **INT8 (shipped)** | **0.5869 / 1.1407 / 2.3968** | **0.7062 / 0.6745 / 2.2859** |
+    | FP32 | 0.5870 / 1.1221 / 2.3984 | 0.7068 / 0.6574 / 2.2879 |
+    | stock MSI-Net (SALICON) | 0.3670 / 1.7642 / 1.4607 | 0.4934 / 1.1682 / 1.5776 |
+
+    INT8 vs FP32: CC and NSS within 0.1 %, KLD +1.7 % (1 s) / +2.6 % (3 s) worse.
+  - Input is 320×240 RGB (0–255), no mean/std (it is baked into the graph). Aspect-preserving resize with a byte-exact port of Pillow's BICUBIC filter, then 126 padding. This matches the ONNX contract (foveacast-training `ARCHITECTURE.md`) and the training/eval loader (`ueyes_dataset.py`). The README quick-start snippet stretches to 320×240 instead, which is not how the published numbers were measured.
+  - Parity (`scripts/dev/parity-*.ts`, `parity_ref.py`). Against Python onnxruntime 1.32 + Pillow 13 with the training preprocessing, map CC is 0.9997–0.9999 on the 3 demo screenshots plus python.org and w3.org. Against the README quick-start, it is 0.950–0.990. Browser worker vs Node: bit-identical on PNG; CC ≥ 0.9997 on JPEG (the decoders differ). On a 1440×900 white image with one dark 120×40 box, the map peak is 38.5 px from the box centre (14 px above its top edge). The Python reference puts the peak in the same place, within 4 px.
+  - The model sees 320×240. Small text and buttons are heavily downscaled (4.5× on desktop).
   - `modelVersion = file@sha256:<16 hex>`.
-- **Determinism:** the same image gives byte-identical maps across two sessions (tested).
+- **Determinism:** deterministic for the same input in the same browser (same image → same map, tested). Different browsers or CPUs may differ in the last float bits.
 - **Element shares:** each pixel belongs to the smallest box that contains it (no double counting). density = share ÷ √area, ranked.
 - **Metrics:**
   - M1 CTA share

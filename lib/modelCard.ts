@@ -29,7 +29,7 @@ export const MODEL_CARD = {
   runtime: 'onnxruntime-web (WASM) in a Web Worker in your browser; 0 tokens, nothing uploaded',
   input: {
     tensor: 'input float32 [1, 3, 240, 320] (NCHW), RGB, values 0–255; no mean/std normalisation (baked into the graph)',
-    resize: 'aspect-ratio-preserving bicubic resize (PIL-style, antialiased) to fit 320×240, centred, padded with constant 126 (mid-grey)',
+    resize: 'aspect-ratio-preserving resize to fit 320×240 with a byte-exact port of Pillow\'s BICUBIC filter (antialiased), centred, padded with constant 126 (mid-grey)',
     why: 'the ONNX input contract (foveacast-training ARCHITECTURE.md), the training/eval loader (ueyes_dataset.py) and Foveacast\'s own preprocess.js all letterbox with 126; the README quick-start stretches instead, which is not how the published numbers were measured',
     output: 'output float32 [1, 1, 240, 320] in [0, 1]; EYELINE crops the padding, resizes to the screenshot grid, blurs lightly (σ = 5 px) and normalises to sum 1',
   },
@@ -59,8 +59,49 @@ export const MODEL_CARD = {
     note: 'CC and NSS: higher is better. KLD: lower is better. INT8 costs ≤ 0.1 % CC/NSS and +1.7 % (1 s) / +2.6 % (3 s) KLD vs FP32.',
   },
   determinism: 'Deterministic for the same input in the same browser (same image → same map; covered by a unit test). Different browsers/CPUs may differ in the last float bits.',
-  /** filled from scripts/dev/parity (item 4): ours vs a Python onnxruntime reference */
-  parity: null as null | { date:string; reference:string; images:{ name:string; cc:number }[]; geometry:{ peakToBoxPx:number } },
+  /**
+   * Parity, measured 2026-12-17 with scripts/dev/parity-dump.ts + parity_ref.py + parity-worker.ts.
+   * CC = Pearson correlation of the final attention maps on the 360×225 screenshot grid (1 s model;
+   * 3 s is within ±0.0002 of these). Reference = Python 3.12 + onnxruntime 1.32 (CPU) + Pillow 13.0
+   * running the same INT8 file.
+   */
+  parity: {
+    date: '2026-12-17',
+    vsTrainingPreprocessing: {
+      what: 'ours vs Python onnxruntime with the training/ONNX-contract preprocessing (aspect-preserving PIL BICUBIC + 126 padding)',
+      images: [
+        { name: 'brewly (demo)', cc: 0.9998 },
+        { name: 'ledgerly (demo)', cc: 0.9999 },
+        { name: 'pulse (demo)', cc: 0.9997 },
+        { name: 'python.org', cc: 0.9997 },
+        { name: 'w3.org', cc: 0.9998 },
+      ],
+      note: 'input tensor bit-identical to Pillow on lossless PNG input; on JPEG the decoders differ (jpeg-js vs libjpeg), mean |Δ| 0.15–0.38 grey levels',
+    },
+    vsReadmeQuickstart: {
+      what: 'ours vs the README quick-start snippet (plain stretch to 320×240), which upstream did not use for training or evaluation',
+      images: [
+        { name: 'brewly (demo)', cc: 0.9795 },
+        { name: 'ledgerly (demo)', cc: 0.9736 },
+        { name: 'pulse (demo)', cc: 0.9828 },
+        { name: 'python.org', cc: 0.9500 },
+        { name: 'w3.org', cc: 0.9899 },
+      ],
+    },
+    workerVsNode: {
+      what: 'browser Web Worker (headless Chromium) vs Node, same code + same WASM runtime',
+      pngBitIdentical: true,
+      jpegMinCc: 0.9997,
+      note: 'only the JPEG decoder differs (Chromium libjpeg-turbo vs jpeg-js)',
+    },
+    geometry: {
+      what: '1440×900 white image, one dark 120×40 box at x 1000–1120, y 600–640',
+      peak: [1042, 586],
+      peakToBoxCentrePx: 38.5,
+      peakAboveBoxTopPx: 14,
+      note: 'the Python reference puts the peak within 4 px of ours: the offset is the model\'s, not a mapping error',
+    },
+  },
   limitations: [
     'The model sees 320×240: a 1440×900 screenshot is shrunk 4.5×, so small text and buttons are heavily downscaled and get little or no signal of their own.',
     'First screen only, static: no scrolling, animation, hover states or dynamic content.',

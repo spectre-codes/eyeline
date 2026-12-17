@@ -11,6 +11,7 @@ import { PNG } from 'pngjs';
 import type { AddressInfo } from 'node:net';
 import type { DemoRun, DemoSlug, DurationS, El, Perception, PerceptionWire, Shot, Viewport } from '../lib/contracts';
 import { runAgent, type AgentDeps } from '../lib/agent/run';
+import { replayInfoFrom } from '../lib/agent/replay';
 import { createSession, predictMap, sha256Hex, modelVersionString, type OrtLike, type OrtSessionLike } from '../lib/engine/model';
 import { buildPerception, mapToGray8 } from '../lib/engine/perceive';
 import { MODEL_INFO } from '../lib/engine/modelFiles';
@@ -144,13 +145,15 @@ async function main() {
       }
       for (const st of result.steps) st.summary = st.summary.replace(`127.0.0.1:${port}`, `${demo.slug} demo site`);
 
+      const generatedAt = new Date().toISOString();
+      result.replay = replayInfoFrom(result, generatedAt);
       const run:DemoRun = {
         version: 'eyeline-demo/1',
         slug: demo.slug,
         title: demo.title,
         blurb: demo.blurb,
         sitePath: `/demo-sites/${demo.slug}/`,
-        generatedAt: new Date().toISOString(),
+        generatedAt,
         capture: cap,
         suggestedGoal: { action: demo.action, audience: 'cold_ad', ctaElId, baseline: demo.baseline, dailyVisitors: demo.daily },
         perception,

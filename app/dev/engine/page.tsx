@@ -1,10 +1,10 @@
 'use client';
 // /dev/engine: engine self-check (not part of the 7-screen flow). Loads the attention model in the
 // browser worker, runs it on a bundled demo screenshot and compares with the precomputed Node result.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DemoRun, DemoSlug, Perception } from '@/lib/contracts';
 import { loadDemoRun } from '@/lib/client/demo';
-import { useAttentionModel } from '@/lib/hooks/useAttentionModel';
+import { getAttentionClient, useAttentionModel } from '@/lib/hooks/useAttentionModel';
 
 export default function EngineCheck() {
   const model = useAttentionModel({ autoLoad: true });
@@ -12,6 +12,13 @@ export default function EngineCheck() {
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const add = (l:string) => setLog((x) => [...x, l]);
+  // parity harness hook (scripts/dev/parity-worker.ts): raw worker map for an image
+  useEffect(() => {
+    (window as unknown as Record<string, unknown>).__eyelineWorkerMap = async (dataUrl:string, width:number, height:number, durationS:1|3) => {
+      const p = await getAttentionClient().perceive({ viewport: 'desktop', width, height, dataUrl }, { durationS, elements: [], ctaElId: '' });
+      return { map: Array.from(p.map), mapW: p.mapW, mapH: p.mapH };
+    };
+  }, []);
 
   async function run() {
     setBusy(true);

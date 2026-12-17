@@ -2,6 +2,7 @@
 import { useEffect } from 'react';
 import type { AgentStep } from '@/lib/contracts';
 import { ATTENTION_MODEL_LABEL } from '@/lib/engine/modelFiles';
+import { MODEL_CARD } from '@/lib/modelCard';
 import type { HudSummary, StepIndex } from './types';
 import { IconCpu, IconInfo, IconShield, IconX } from './Icons';
 
@@ -232,40 +233,55 @@ export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () =
                 <span className="text-zinc-500">Quantization:</span> INT8 ONNX (<span className="font-mono">~31.7 MB</span> per duration), SHA-256 verified and cached locally
               </li>
               <li>
-                <span className="text-zinc-500">Determinism:</span> Byte-identical saliency maps across sessions on identical input
+                <span className="text-zinc-500">Determinism:</span> {MODEL_CARD.determinism}
               </li>
             </ul>
           </div>
 
           <div className="rounded-lg bg-[#1a1a1f] p-4">
             <div className="text-xs font-medium text-zinc-200">
-              Reported author accuracy (UEyes test split)
+              Upstream accuracy (UEyes held-out test split, n = {MODEL_CARD.evaluation.images})
             </div>
             <div className="mt-2.5 overflow-hidden rounded-lg bg-[#131316]">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-zinc-800/80 text-zinc-400">
-                    <th className="px-3 py-2 font-medium">Duration</th>
-                    <th className="px-3 py-2 font-medium">Pearson CC</th>
-                    <th className="px-3 py-2 font-medium">vs FP32</th>
+                    <th className="px-3 py-2 font-medium">Model</th>
+                    <th className="px-3 py-2 font-medium">CC ↑</th>
+                    <th className="px-3 py-2 font-medium">KLD ↓</th>
+                    <th className="px-3 py-2 font-medium">NSS ↑</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/60 font-mono">
-                  <tr>
-                    <td className="px-3 py-2 font-sans text-zinc-200">1 s (First glance)</td>
-                    <td className="px-3 py-2 text-zinc-100">0.587</td>
-                    <td className="px-3 py-2 text-emerald-400">±0.001</td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2 font-sans text-zinc-200">3 s (Quick scan)</td>
-                    <td className="px-3 py-2 text-zinc-100">0.706</td>
-                    <td className="px-3 py-2 text-emerald-400">±0.001</td>
-                  </tr>
+                  {MODEL_CARD.evaluation.durations.flatMap((d) => [
+                    <tr key={`int8-${d.durationS}`}>
+                      <td className="px-3 py-2 font-sans text-zinc-200">{d.label} · INT8 (shipped)</td>
+                      <td className="px-3 py-2 text-zinc-100">{d.int8.cc.toFixed(4)}</td>
+                      <td className="px-3 py-2 text-zinc-100">{d.int8.kld.toFixed(4)}</td>
+                      <td className="px-3 py-2 text-zinc-100">{d.int8.nss.toFixed(4)}</td>
+                    </tr>,
+                    <tr key={`fp32-${d.durationS}`} className="text-zinc-400">
+                      <td className="px-3 py-2 font-sans">{d.durationS} s · FP32</td>
+                      <td className="px-3 py-2">{d.fp32.cc.toFixed(4)}</td>
+                      <td className="px-3 py-2">
+                        {d.fp32.kld.toFixed(4)} <span className="text-rose-400">(INT8 +{d.int8VsFp32Pct.kld.toFixed(2)}%)</span>
+                      </td>
+                      <td className="px-3 py-2">{d.fp32.nss.toFixed(4)}</td>
+                    </tr>,
+                    <tr key={`stock-${d.durationS}`} className="text-zinc-500">
+                      <td className="px-3 py-2 font-sans">{d.durationS} s · stock MSI-Net</td>
+                      <td className="px-3 py-2">{d.stock.cc.toFixed(4)}</td>
+                      <td className="px-3 py-2">{d.stock.kld.toFixed(4)}</td>
+                      <td className="px-3 py-2">{d.stock.nss.toFixed(4)}</td>
+                    </tr>,
+                  ])}
                 </tbody>
               </table>
             </div>
             <p className="mt-2 text-xs text-zinc-500">
-              Figures cited directly from Foveacast V3 release notes (author measurement).
+              {MODEL_CARD.evaluation.note} Measured by the {MODEL_CARD.evaluation.measuredBy}. Our preprocessing matches the
+              training loader: map CC ≥ {Math.min(...MODEL_CARD.parity.vsTrainingPreprocessing.images.map((i) => i.cc)).toFixed(4)} vs a
+              Python onnxruntime reference on 5 pages.
             </p>
           </div>
         </div>
@@ -273,16 +289,9 @@ export function ModelCardModal({ open, onClose }: { open: boolean; onClose: () =
         <div className="rounded-lg bg-[#1a1a1f] p-4">
           <div className="text-xs font-medium text-zinc-200">Known limitations &amp; biases</div>
           <ul className="mt-2 list-disc space-y-1.5 pl-4 text-zinc-300">
-            <li>First-screen (above-the-fold) static snapshot only — animations, scroll behavior, and interactive states are not modeled.</li>
-            <li>Fixation order is an approximation derived via Gaussian blur + winner-take-all + inhibition of return (σ = 60 px desktop, 40 px mobile).</li>
-            <li>Weaker accuracy on dense data dashboards, heavy motion graphics, and non-Latin scripts; participant pool skews Western/desktop reading habits.</li>
-            <li>
-              Copy quality (
-              <code className="rounded bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-zinc-200">
-                headline_rewrite
-              </code>
-              ) is never scored by this pixel model — copy hypotheses are checked solely for text grounding, length, and anti-dark-pattern rules.
-            </li>
+            {MODEL_CARD.limitations.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
           </ul>
         </div>
       </div>
