@@ -55,6 +55,9 @@ export async function openPage(browser:Browser, url:string, viewport:Viewport, n
       throw new CaptureError('blocked_url', `The page redirected to a non-public address (${new URL(res.url()).hostname}); refusing.`);
     }
     if (status === 403 || status === 429) throw new CaptureError('blocked_by_site', `The site refused automated access (HTTP ${status}).`);
+    if (status === 503 && await evaluateWithTimeout<boolean>(page, BOT_CHECK_JS, 2_000).catch(() => false)) {
+      throw new CaptureError('blocked_by_site', 'The site shows a bot check. EYELINE never bypasses those: upload a screenshot instead.');
+    }
     if (status >= 400) throw new CaptureError('capture_failed', `The page returned HTTP ${status}.`);
     assertHtmlContentType(res?.headers()['content-type']);
     if (viewport === 'desktop') notes.push(`Opened ${new URL(page.url()).host} (HTTP ${status})`);
@@ -97,8 +100,16 @@ export async function openPage(browser:Browser, url:string, viewport:Viewport, n
 
 export async function screenshot(page:Page, viewport:Viewport, timeoutMs = SCREENSHOT_TIMEOUT_MS): Promise<Shot> {
   const v = VIEWPORTS[viewport];
-  const buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: false, animations: 'disabled', caret: 'hide', timeout: Math.max(1_500, Math.min(SCREENSHOT_TIMEOUT_MS, timeoutMs)) });
-  return { viewport, width: v.width, height: v.height, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}` };
+  try {
+    const buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: false, animations: 'disabled', caret: 'hide', timeout: Math.max(1_500, Math.min(SCREENSHOT_TIMEOUT_MS, timeoutMs)) });
+    return { viewport, width: v.width, height: v.height, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}` };
+  } catch (e) {
+    const msg = (e as Error)?.message ?? '';
+    if ((e as Error)?.name === 'TimeoutError' || /timeout/i.test(msg)) {
+      throw new CaptureError('timeout', 'The page took too long to paint a screenshot. Try again, or upload a screenshot instead.');
+    }
+    throw new CaptureError('capture_failed', `Could not capture a screenshot (${msg.split('\n')[0].slice(0, 120)}).`);
+  }
 }
 
 export function decodeJpegDataUrl(dataUrl:string): { width:number; height:number; data:Uint8Array } {
@@ -185,9 +196,26 @@ export async function capturePage(input:string, opts:ContextOpts & { browser?:Br
             const evalLimit = Math.max(1_000, Math.min(8_000, deadlineAt - Date.now()));
             if (viewport === 'mobile' && meta) {
               const want = meta.ctaCandidates.map((id) => meta!.elements.find((e) => e.id === id)?.text?.toLowerCase()).filter(Boolean);
-              await evaluateWithTimeout(page, `window.__eyelineWantCtas = ${JSON.stringify(want)}`, Math.min(2_000, evalLimit));
+              await evaluateWithTimeout(page, `window.__eyelineWantCtas = ${JSON.stringify(want)}`, Math.min(2_000, evalLimit)).catch(() => {});
             }
-            const ex = await evaluateWithTimeout<Extracted>(page, EXTRACT_JS, evalLimit);
+            let ex:Extracted;
+            try {
+              ex = await evaluateWithTimeout<Extracted>(page, EXTRACT_JS, evalLimit);
+            } catch (evalErr) {
+              const emsg = (evalErr as Error)?.message ?? '';
+              // Handle client-side JS / locale redirects (e.g. / -> /en) that destroy the initial execution context
+              if (/execution context was destroyed|navigating/i.test(emsg) && deadlineAt - Date.now() >= 2_500) {
+                await page.waitForLoadState('domcontentloaded', { timeout: 2_500 }).catch(() => {});
+                await page.waitForTimeout(400).catch(() => {});
+                if (viewport === 'mobile' && meta) {
+                  const want = meta.ctaCandidates.map((id) => meta!.elements.find((e) => e.id === id)?.text?.toLowerCase()).filter(Boolean);
+                  await evaluateWithTimeout(page, `window.__eyelineWantCtas = ${JSON.stringify(want)}`, 1_500).catch(() => {});
+                }
+                ex = await evaluateWithTimeout<Extracted>(page, EXTRACT_JS, Math.max(1_000, Math.min(6_000, deadlineAt - Date.now())));
+              } else {
+                throw evalErr;
+              }
+            }
             const shotLimit = Math.max(1_500, Math.min(SCREENSHOT_TIMEOUT_MS, deadlineAt - Date.now()));
             const shot = await screenshot(page, viewport, shotLimit);
             shots.push(shot);
@@ -195,17 +223,26 @@ export async function capturePage(input:string, opts:ContextOpts & { browser?:Br
             notes.push(`Extracted ${ex.elements.length} elements (${viewport})`);
             if (viewport === 'desktop') meta = ex;
           } catch (e) {
+            if (e instanceof CaptureError) throw e;
             if (e instanceof PageEvalTimeoutError) {
               throw new CaptureError('timeout', 'The page stopped responding during DOM extraction.');
             }
-            throw e;
+            const msg = (e as Error)?.message ?? '';
+            if ((e as Error)?.name === 'TimeoutError' || /timeout/i.test(msg)) {
+              throw new CaptureError('timeout', 'The page took too long to settle for extraction.');
+            }
+            throw new CaptureError('capture_failed', `Could not inspect the page (${msg.split('\n')[0].slice(0, 120)}). Try again, or upload a screenshot instead.`);
           } finally {
             await closeContextSafe(page.context());
           }
         } catch (e) {
-          // If desktop already succeeded and mobile hit the soft deadline/timeout, return desktop cleanly.
-          if (viewport === 'mobile' && shots.length > 0 && (e instanceof CaptureError && e.code === 'timeout' || Date.now() >= deadlineAt)) {
-            notes.push('Mobile pass hit the capture time budget; returning desktop capture');
+          // If desktop already succeeded, never discard it due to a secondary mobile pass failure or budget overrun.
+          if (viewport === 'mobile' && shots.length > 0) {
+            notes.push(
+              e instanceof CaptureError && e.code === 'timeout' || Date.now() >= deadlineAt
+                ? 'Mobile pass hit the capture time budget; returning desktop capture'
+                : 'Mobile pass did not complete; returning desktop capture',
+            );
             break;
           }
           throw e;

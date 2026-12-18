@@ -831,11 +831,14 @@ export function S7ExportScreen({
                     <span>{copiedBookmarklet ? 'Copied URI' : 'Copy bookmarklet'}</span>
                   </button>
                   <a
-                    href={previewSnippet.bookmarkletHref}
+                    ref={(el) => {
+                      if (el) el.setAttribute('href', previewSnippet.bookmarkletHref);
+                    }}
                     onClick={(e) => e.preventDefault()}
                     draggable
+                    data-testid="drag-bookmarklet-link"
                     title="Drag this pill to your bookmarks bar to preview the CSS patch on your live site"
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                    className="inline-flex cursor-grab items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
                   >
                     EYELINE Preview (drag)
                   </a>

@@ -7,7 +7,7 @@ import { buildVariant, patchCss } from '@/lib/engine/ops';
 import { AttentionClient, type WorkerLike } from '@/lib/hooks/useAttentionModel';
 import type { WorkerIn, WorkerOut } from '@/lib/engine/attention.worker';
 import { BrowserSlotTimeoutError, shouldAbortResource, withBrowserSlot } from '@/lib/server/browser';
-import { assertHtmlContentType, CAPTURE_BUDGET_MS, CaptureError, SCREENSHOT_TIMEOUT_MS } from '@/lib/server/capture';
+import { assertHtmlContentType, CAPTURE_BUDGET_MS, CaptureError, screenshot, SCREENSHOT_TIMEOUT_MS } from '@/lib/server/capture';
 import { CONSENT_CTA_RE, DISMISS_COOKIES_JS, EXTRACT_JS, isConsentCtaText } from '@/lib/server/inpage';
 import { llmGateway, parseJsonObject, shouldCascadeStatus, systemPrompt, userPrompt } from '@/lib/server/llm';
 import { RENDER_BUDGET_MS } from '@/lib/server/render';
@@ -117,6 +117,20 @@ describe('Server capture/render hardening', () => {
     expect(SCREENSHOT_TIMEOUT_MS).toBe(12_000);
     expect(CAPTURE_BUDGET_MS).toBe(22_000);
     expect(RENDER_BUDGET_MS).toBe(32_000);
+  });
+
+  it('converts Playwright screenshot timeouts into typed CaptureError("timeout") instead of unhandled 502s', async () => {
+    const fakePage = {
+      screenshot: async () => {
+        const err = new Error('page.screenshot: Timeout 12000ms exceeded.');
+        err.name = 'TimeoutError';
+        throw err;
+      },
+    } as unknown as Parameters<typeof screenshot>[0];
+    await expect(screenshot(fakePage, 'desktop', 2_000)).rejects.toMatchObject({
+      name: 'Error',
+      code: 'timeout',
+    });
   });
 
   it('rejects non-HTML Content-Type responses (pdf, zip, binary) cleanly with bad_request', () => {
