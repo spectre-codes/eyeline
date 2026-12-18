@@ -1,0 +1,318 @@
+{
+  "model": "foveacast-v3-1s-int8.onnx@sha256:3d94ce75c9500b61",
+  "method": "CTA auto-picked by heuristic, n=43 live startup landing pages (1440x900, 1s)",
+  "sampleSize": 43,
+  "medianFairShare": 0.764,
+  "quantiles": {
+    "p10": 0.284,
+    "p25": 0.534,
+    "p50": 0.764,
+    "p75": 1.475,
+    "p90": 3.202
+  },
+  "sortedFairShares": [
+    0.011,
+    0.095,
+    0.225,
+    0.239,
+    0.281,
+    0.297,
+    0.325,
+    0.349,
+    0.407,
+    0.425,
+    0.53,
+    0.539,
+    0.539,
+    0.597,
+    0.598,
+    0.623,
+    0.634,
+    0.65,
+    0.693,
+    0.706,
+    0.732,
+    0.764,
+    0.769,
+    0.852,
+    0.961,
+    1.046,
+    1.054,
+    1.231,
+    1.232,
+    1.311,
+    1.32,
+    1.45,
+    1.501,
+    1.523,
+    1.761,
+    1.828,
+    2.472,
+    2.932,
+    3.269,
+    3.388,
+    5.106,
+    11.549,
+    12.781
+  ],
+  "samples": [
+    {
+      "url": "https://linear.app",
+      "cta": "Request a demo",
+      "attnSharePct": 0.671,
+      "fairShare": 1.45
+    },
+    {
+      "url": "https://vercel.com",
+      "cta": "Read the report",
+      "attnSharePct": 0.309,
+      "fairShare": 0.852
+    },
+    {
+      "url": "https://supabase.com",
+      "cta": "Start your project",
+      "attnSharePct": 0.82,
+      "fairShare": 1.828
+    },
+    {
+      "url": "https://resend.com",
+      "cta": "Get started",
+      "attnSharePct": 0.16,
+      "fairShare": 0.325
+    },
+    {
+      "url": "https://cal.com",
+      "cta": "Sign up with Google",
+      "attnSharePct": 1.898,
+      "fairShare": 1.232
+    },
+    {
+      "url": "https://posthog.com",
+      "cta": "Get started",
+      "attnSharePct": 1.113,
+      "fairShare": 1.523
+    },
+    {
+      "url": "https://plausible.io",
+      "cta": "View live demo",
+      "attnSharePct": 0.533,
+      "fairShare": 0.598
+    },
+    {
+      "url": "https://fly.io",
+      "cta": "Start free",
+      "attnSharePct": 0.112,
+      "fairShare": 0.225
+    },
+    {
+      "url": "https://render.com",
+      "cta": "Talk to sales\nTalk to sales",
+      "attnSharePct": 0.208,
+      "fairShare": 0.53
+    },
+    {
+      "url": "https://railway.app",
+      "cta": "Connect your agent",
+      "attnSharePct": 0.293,
+      "fairShare": 0.349
+    },
+    {
+      "url": "https://neon.tech",
+      "cta": "Get started",
+      "attnSharePct": 0.294,
+      "fairShare": 0.634
+    },
+    {
+      "url": "https://turso.tech",
+      "cta": "Start for free now",
+      "attnSharePct": 0.419,
+      "fairShare": 0.65
+    },
+    {
+      "url": "https://dub.co",
+      "cta": "Introducing our Startup Program\nLearn mo",
+      "attnSharePct": 9.616,
+      "fairShare": 12.781
+    },
+    {
+      "url": "https://loom.com",
+      "cta": "Get Loom for free",
+      "attnSharePct": 0.996,
+      "fairShare": 1.231
+    },
+    {
+      "url": "https://figma.com",
+      "cta": "Get started",
+      "attnSharePct": 0.364,
+      "fairShare": 0.764
+    },
+    {
+      "url": "https://framer.com",
+      "cta": "Get started for free",
+      "attnSharePct": 0.299,
+      "fairShare": 0.769
+    },
+    {
+      "url": "https://webflow.com",
+      "cta": "Get started",
+      "attnSharePct": 0.331,
+      "fairShare": 0.597
+    },
+    {
+      "url": "https://stripe.com",
+      "cta": "Sign up with Google",
+      "attnSharePct": 0.57,
+      "fairShare": 0.706
+    },
+    {
+      "url": "https://mistral.ai",
+      "cta": "Mistral 5. Nano and Flash",
+      "attnSharePct": 0.479,
+      "fairShare": 0.539
+    },
+    {
+      "url": "https://huggingface.co",
+      "cta": "Explore AI Apps",
+      "attnSharePct": 0.138,
+      "fairShare": 0.281
+    },
+    {
+      "url": "https://replicate.com",
+      "cta": "Get started for free",
+      "attnSharePct": 2.725,
+      "fairShare": 2.932
+    },
+    {
+      "url": "https://modal.com",
+      "cta": "Get started",
+      "attnSharePct": 1.139,
+      "fairShare": 3.388
+    },
+    {
+      "url": "https://cursor.com",
+      "cta": "View announcement",
+      "attnSharePct": 0.851,
+      "fairShare": 1.311
+    },
+    {
+      "url": "https://planetscale.com",
+      "cta": "Read case study",
+      "attnSharePct": 0.783,
+      "fairShare": 0.425
+    },
+    {
+      "url": "https://upstash.com",
+      "cta": "Redis \u00ae*",
+      "attnSharePct": 0.281,
+      "fairShare": 0.239
+    },
+    {
+      "url": "https://trigger.dev",
+      "cta": "NEW\n\nIntroducing our remote MCP server",
+      "attnSharePct": 12.352,
+      "fairShare": 11.549
+    },
+    {
+      "url": "https://inngest.com",
+      "cta": "START FREE",
+      "attnSharePct": 0.25,
+      "fairShare": 0.623
+    },
+    {
+      "url": "https://tinybird.co",
+      "cta": "Try for free",
+      "attnSharePct": 1.763,
+      "fairShare": 2.472
+    },
+    {
+      "url": "https://convex.dev",
+      "cta": "npm create convex@latest",
+      "attnSharePct": 1.044,
+      "fairShare": 1.32
+    },
+    {
+      "url": "https://liveblocks.io",
+      "cta": "Get started for free",
+      "attnSharePct": 0.025,
+      "fairShare": 0.011
+    },
+    {
+      "url": "https://workos.com",
+      "cta": "Get started",
+      "attnSharePct": 0.182,
+      "fairShare": 0.407
+    },
+    {
+      "url": "https://knock.app",
+      "cta": "Book a demo\nD",
+      "attnSharePct": 0.161,
+      "fairShare": 0.539
+    },
+    {
+      "url": "https://loops.so",
+      "cta": "Start for free",
+      "attnSharePct": 0.842,
+      "fairShare": 1.761
+    },
+    {
+      "url": "https://mintlify.com",
+      "cta": "Sign up with Google",
+      "attnSharePct": 0.46,
+      "fairShare": 0.732
+    },
+    {
+      "url": "https://documenso.com",
+      "cta": "Check out the Platform Plan",
+      "attnSharePct": 0.209,
+      "fairShare": 0.297
+    },
+    {
+      "url": "https://arc.net",
+      "cta": "Read announcement",
+      "attnSharePct": 0.857,
+      "fairShare": 0.961
+    },
+    {
+      "url": "https://tally.so",
+      "cta": "Create a free form",
+      "attnSharePct": 0.553,
+      "fairShare": 1.054
+    },
+    {
+      "url": "https://typeform.com",
+      "cta": "Get started\u2014it\u2019s free",
+      "attnSharePct": 0.542,
+      "fairShare": 0.693
+    },
+    {
+      "url": "https://airtable.com",
+      "cta": "Get started for free",
+      "attnSharePct": 4.144,
+      "fairShare": 5.106
+    },
+    {
+      "url": "https://retool.com",
+      "cta": "See what's new.\nWatch the film",
+      "attnSharePct": 0.078,
+      "fairShare": 0.095
+    },
+    {
+      "url": "https://miro.com",
+      "cta": "Get started free",
+      "attnSharePct": 1.085,
+      "fairShare": 1.046
+    },
+    {
+      "url": "https://slack.com",
+      "cta": "GET STARTED",
+      "attnSharePct": 2.556,
+      "fairShare": 3.269
+    },
+    {
+      "url": "https://notion.so",
+      "cta": "Get Notion free",
+      "attnSharePct": 0.836,
+      "fairShare": 1.501
+    }
+  ]
+}

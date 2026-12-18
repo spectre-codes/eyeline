@@ -13,3 +13,10 @@ public/models/*.onnx
 public/ort/
 coverage/
 .DS_Store
+
+# local planning & submission specs (kept locally, not tracked)
+ANTIGRAVITY_FRONTEND_SPEC.md
+CLAUDE_CODE_SPEC.md
+DEVPOST_SUBMISSION.md
+EYELINE_MASTER_PLAN.md
+

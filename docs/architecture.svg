@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">EYELINE System Architecture</title>
+  <desc id="arch-desc">Four-zone architecture diagram showing the In-Browser 0-Token Zone, Vercel Serverless Zone, 4 Human Cognitive Gates, and 4 Production Export Artifacts.</desc>
+  <defs>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 18px; font-weight: 700; fill: #f4f4f5; letter-spacing: -0.01em; }
+      .subtitle { font-size: 12px; font-weight: 400; fill: #a1a1aa; }
+      .zone-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; }
+      .card-title { font-size: 13px; font-weight: 600; fill: #f4f4f5; }
+      .card-line { font-size: 11px; font-weight: 400; fill: #a1a1aa; }
+      .card-em { font-size: 11px; font-weight: 500; fill: #e4e4e7; }
+      .pill-text { font-size: 10.5px; font-weight: 600; }
+      .arrow-text { font-size: 10px; font-weight: 500; fill: #a1a1aa; }
+    </style>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#71717a" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+    </marker>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22d3ee" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1200" height="680" rx="16" fill="#0c0c0e" />
+  <rect x="1" y="1" width="1198" height="678" rx="15" fill="none" stroke="#27272a" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="32" y="40" class="sans title">EYELINE — System Architecture &amp; Human-Gated Pipeline</text>
+  <text x="32" y="59" class="sans subtitle">Local in-browser neural eye-tracking (0 tokens) · Guarded live experiments · Tamper-evident decision records</text>
+
+  <!-- Top-right badges -->
+  <g transform="translate(866, 26)">
+    <rect x="0" y="0" width="144" height="28" rx="14" fill="#131316" stroke="#10b981" stroke-opacity="0.45" />
+    <circle cx="16" cy="14" r="4" fill="#10b981" />
+    <text x="28" y="18" class="sans pill-text" fill="#a7f3d0">0-Token Inference</text>
+  </g>
+  <g transform="translate(1022, 26)">
+    <rect x="0" y="0" width="150" height="28" rx="14" fill="#131316" stroke="#f59e0b" stroke-opacity="0.5" />
+    <circle cx="16" cy="14" r="4" fill="#f59e0b" />
+    <text x="28" y="18" class="mono pill-text" fill="#fde68a">€0.00 Runtime</text>
+  </g>
+
+  <!-- ═══════════════════ ZONE A: IN-BROWSER 0-TOKEN ZONE ═══════════════════ -->
+  <g id="zone-browser">
+    <rect x="28" y="84" width="590" height="280" rx="12" fill="#131316" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.25" />
+    <text x="44" y="108" class="sans zone-label" fill="#34d399">A · IN-BROWSER 0-TOKEN ZONE (LOCAL WASM · NO API KEYS · UPLOADS STAY LOCAL)</text>
+
+    <!-- Card A1: Web Worker + INT8 ONNX -->
+    <rect x="44" y="124" width="272" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="58" y="146" class="sans card-title">Attention Web Worker</text>
+    <rect x="248" y="132" width="54" height="18" rx="9" fill="#064e3b" />
+    <text x="275" y="144" text-anchor="middle" class="mono pill-text" fill="#6ee7b7">0 tok</text>
+    <text x="58" y="168" class="sans card-em">Foveacast V3 (MSI-Net / UEyes INT8)</text>
+    <text x="58" y="187" class="sans card-line">1s-first lazy load (31.7 MB) → bg 3s</text>
+    <text x="58" y="206" class="sans card-line">SHA-256 pinned · Cache API · BICUBIC</text>
+
+    <!-- Card A2: Pure-Math Neuro Insights -->
+    <rect x="330" y="124" width="272" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="344" y="146" class="sans card-title">Metrics &amp; Neuro Engine</text>
+    <rect x="526" y="132" width="62" height="18" rx="9" fill="#1e293b" />
+    <text x="557" y="144" text-anchor="middle" class="mono pill-text" fill="#93c5fd">pure TS</text>
+    <text x="344" y="168" class="sans card-em">M1–M7 · Fair Share · Scanpath</text>
+    <text x="344" y="187" class="sans card-line">Diverging Flow (After − Before RGBA)</text>
+    <text x="344" y="206" class="sans card-line">1s→3s Cognitive Funnel · Entropy</text>
+
+    <!-- Card A3: Deterministic Guardrails -->
+    <rect x="44" y="244" width="272" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="58" y="266" class="sans card-title">Deterministic Guardrails</text>
+    <rect x="242" y="252" width="60" height="18" rx="9" fill="#3f1d2e" />
+    <text x="272" y="264" text-anchor="middle" class="mono pill-text" fill="#fda4af">enforce</text>
+    <text x="58" y="288" class="sans card-em">WCAG 2.1 AA · Brand ΔE2000 ≤ 12</text>
+    <text x="58" y="307" class="sans card-line">Protected declutter · Layout check</text>
+    <text x="58" y="326" class="sans card-line">claims.check (fix, drop, M4 audit)</text>
+
+    <!-- Card A4: Client Orchestrator & Integrity -->
+    <rect x="330" y="244" width="272" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="344" y="266" class="sans card-title">Orchestrator &amp; Integrity</text>
+    <rect x="522" y="252" width="66" height="18" rx="9" fill="#451a03" />
+    <text x="555" y="264" text-anchor="middle" class="mono pill-text" fill="#fcd34d">SHA-256</text>
+    <text x="344" y="288" class="sans card-em">≤ 2 LLM calls · ≤ 2 renders · Reflect</text>
+    <text x="344" y="307" class="sans card-line">Fair-share stop rule · Upload local</text>
+    <text x="344" y="326" class="sans card-line">Canonical JSON + WebCrypto verify</text>
+  </g>
+
+  <!-- Connectors between Zone A and Zone B -->
+  <g id="connectors-ab">
+    <line x1="622" y1="177" x2="692" y2="177" stroke="#22d3ee" stroke-width="1.5" marker-start="url(#arrow-cyan)" marker-end="url(#arrow-cyan)" />
+    <text x="658" y="160" text-anchor="middle" class="sans arrow-text">URL runs</text>
+    <text x="658" y="195" text-anchor="middle" class="mono arrow-text">/capture</text>
+    <text x="658" y="208" text-anchor="middle" class="mono arrow-text">/render</text>
+
+    <line x1="622" y1="297" x2="692" y2="297" stroke="#71717a" stroke-width="1.5" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)" />
+    <text x="658" y="280" text-anchor="middle" class="sans arrow-text">Metrics JSON</text>
+    <text x="658" y="315" text-anchor="middle" class="mono arrow-text">/api/llm</text>
+  </g>
+
+  <!-- ═══════════════════ ZONE B: VERCEL SERVERLESS ZONE ═══════════════════ -->
+  <g id="zone-server">
+    <rect x="698" y="84" width="474" height="280" rx="12" fill="#131316" stroke="#06b6d4" stroke-opacity="0.45" stroke-width="1.25" />
+    <text x="714" y="108" class="sans zone-label" fill="#22d3ee">B · VERCEL SERVERLESS ZONE (NODE 60 s · &lt; 85 MB / FUNCTION)</text>
+
+    <!-- Card B1: Sandboxed Capture & Render -->
+    <rect x="714" y="124" width="442" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="728" y="146" class="sans card-title">/api/capture &amp; /api/render</text>
+    <rect x="1068" y="132" width="74" height="18" rx="9" fill="#083344" />
+    <text x="1105" y="144" text-anchor="middle" class="mono pill-text" fill="#67e8f9">1-slot lock</text>
+    <text x="728" y="168" class="sans card-em">SSRF DNS Check + TCP Egress Proxy (ports 80/443 only)</text>
+    <text x="728" y="187" class="sans card-line">Playwright + @sparticuz/chromium · 22 s / 32 s soft budgets</text>
+    <text x="728" y="206" class="sans card-line">Aborts *.onnx / *.wasm / trackers · EU/FR cookie dismissal</text>
+
+    <!-- Card B2: LLM Gateway -->
+    <rect x="714" y="244" width="442" height="106" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="728" y="266" class="sans card-title">/api/llm Free-Tier Gateway</text>
+    <rect x="1058" y="252" width="84" height="18" rx="9" fill="#27272a" />
+    <text x="1100" y="264" text-anchor="middle" class="mono pill-text" fill="#e4e4e7">→ Offline</text>
+    <text x="728" y="288" class="sans card-em">Groq: gpt-oss-120b → gpt-oss-20b → qwen3.8-27b</text>
+    <text x="728" y="307" class="sans card-line">Cascade on 400/404/413/429/5xx → Offline rules (0 tok)</text>
+    <text x="728" y="326" class="sans card-line">&lt;untrusted_page_data&gt; fence · &lt;think&gt; strip · Zod check</text>
+  </g>
+
+  <!-- Vertical flow connectors to Human Gates -->
+  <line x1="323" y1="364" x2="323" y2="389" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+  <line x1="935" y1="364" x2="935" y2="389" stroke="#71717a" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+
+  <!-- ═══════════════════ ZONE C: 4 HUMAN COGNITIVE GATES ═══════════════════ -->
+  <g id="zone-gates">
+    <rect x="28" y="392" width="1144" height="124" rx="12" fill="#131316" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.25" />
+    <text x="44" y="416" class="sans zone-label" fill="#fbbf24">C · 4 HUMAN COGNITIVE GATES (AI PROPOSES · FOUNDER SEALS EVERY DECISION)</text>
+
+    <!-- Gate 0 -->
+    <rect x="46" y="430" width="256" height="72" rx="8" fill="#1a1a1f" stroke="#f59e0b" stroke-opacity="0.35" />
+    <text x="60" y="451" class="sans card-title">Gate 0 · Goal Contract</text>
+    <text x="60" y="470" class="sans card-line">Commit to 1 visitor outcome</text>
+    <text x="60" y="486" class="sans card-line">&amp; confirm target CTA element</text>
+
+    <line x1="306" y1="466" x2="326" y2="466" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+
+    <!-- Gate 1 -->
+    <rect x="330" y="430" width="256" height="72" rx="8" fill="#1a1a1f" stroke="#f59e0b" stroke-opacity="0.35" />
+    <text x="344" y="451" class="sans card-title">Gate 1 · Blind Gaze Bet</text>
+    <text x="344" y="470" class="sans card-line">Click 3 distinct spots (&gt;= 24 px);</text>
+    <text x="344" y="486" class="mono card-em">perceptionAt &gt; bet.lockedAt</text>
+
+    <line x1="590" y1="466" x2="610" y2="466" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+
+    <!-- Gate 2 -->
+    <rect x="614" y="430" width="256" height="72" rx="8" fill="#1a1a1f" stroke="#f59e0b" stroke-opacity="0.35" />
+    <text x="628" y="451" class="sans card-title">Gate 2 · Double-Blind Review</text>
+    <text x="628" y="470" class="sans card-line">Shuffled Option A/B/C; 4+ word</text>
+    <text x="628" y="486" class="sans card-line">rationale required before reveal</text>
+
+    <line x1="874" y1="466" x2="894" y2="466" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+
+    <!-- Gate 3 -->
+    <rect x="898" y="430" width="256" height="72" rx="8" fill="#1a1a1f" stroke="#f59e0b" stroke-opacity="0.35" />
+    <text x="912" y="451" class="sans card-title">Gate 3 · Validate &amp; Ship</text>
+    <text x="912" y="470" class="sans card-line">Two-proportion A/B sample plan;</text>
+    <text x="912" y="486" class="sans card-line">human owns final ship call</text>
+  </g>
+
+  <!-- Vertical connector to Exports -->
+  <line x1="600" y1="516" x2="600" y2="539" stroke="#71717a" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+  <line x1="1026" y1="516" x2="1026" y2="539" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+
+  <!-- ═══════════════════ ZONE D: 4 EXPORT ARTIFACTS ═══════════════════ -->
+  <g id="zone-exports">
+    <rect x="28" y="542" width="1144" height="114" rx="12" fill="#131316" stroke="#3f3f46" stroke-width="1.25" />
+    <text x="44" y="566" class="sans zone-label" fill="#d4d4d8">D · 4 PRODUCTION EXPORT ARTIFACTS (ASSEMBLED LOCALLY · ZERO LOCK-IN)</text>
+
+    <!-- Export 1 -->
+    <rect x="46" y="580" width="262" height="60" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="60" y="603" class="mono card-title">1. eyeline.patch.css</text>
+    <text x="60" y="623" class="sans card-line">Kept mobile-safe CSS rules only</text>
+
+    <!-- Export 2 -->
+    <rect x="328" y="580" width="262" height="60" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="342" y="603" class="mono card-title">2. eyeline-regression.spec.ts</text>
+    <text x="342" y="623" class="sans card-line">Playwright WCAG 2.1 + fold guard</text>
+
+    <!-- Export 3 -->
+    <rect x="610" y="580" width="262" height="60" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="624" y="603" class="sans card-title">3. Live Preview Bookmarklet</text>
+    <text x="624" y="623" class="sans card-line">Floating ON/OFF live CSS toggle</text>
+
+    <!-- Export 4 -->
+    <rect x="892" y="580" width="262" height="60" rx="8" fill="#1a1a1f" stroke="#27272a" />
+    <text x="906" y="603" class="sans card-title">4. Hashed Decision Record</text>
+    <text x="906" y="623" class="sans card-line">Canonical JSON + MD + SHA-256</text>
+  </g>
+</svg>

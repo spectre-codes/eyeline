@@ -2,9 +2,42 @@
 
 **See your landing page through a stranger's eyes before you spend on ads.**
 
-EYELINE predicts where first-time visitors look in the first seconds on your page. It asks you to bet first, then shows the prediction. An agent proposes small CSS changes, checks them against guardrails, renders them on your live page and measures them again. You keep or kill each change and leave with a CSS patch, an A/B test plan and a hashed Decision Record.
+EYELINE predicts where first-time visitors look in the first seconds on your page using an in-browser neural eye-tracking model (0 tokens, no API key required). It enforces four human cognitive gates: you state a goal, lock a blind 3-click gaze bet before the model runs, review double-blind variant changes with your own rationale, and leave with a mobile-safe CSS patch, a runnable Playwright regression test, a live preview bookmarklet, an A/B test plan, and a SHA-256 Decision Record.
 
-The attention model runs **in your browser**. The three demo runs work with **zero server calls**.
+The attention model runs **in your browser** (`1s` loads first at 31.7 MB, then `3s` lazy-loads in the background). The three bundled demo runs work with **zero server calls**.
+
+![EYELINE System Architecture & Human-Gated Pipeline](docs/architecture.svg)
+
+---
+
+## €0.00 Equal Access Bill of Materials
+
+EYELINE is built to run at **€0.00 per founder session** with zero paid AI keys, zero SaaS lock-in, and graceful deterministic fallbacks at every boundary:
+
+| Component | Runtime / Provider | Plan & Cost | Data Boundary & Budget |
+|---|---|---|---|
+| **Neural Eye-Tracking (Foveacast V3 INT8)** | `onnxruntime-web` WASM in a browser Web Worker (`1s` 31.7 MB loads first → ready; `3s` 31.7 MB lazy-loads in background, SHA-256 pinned) | Open weights (MIT) · **€0.00 / 0 tokens** | Runs 100% locally in the browser; uploaded screenshots never leave your device |
+| **Neuro Metrics, Guardrails & Proof Engine** | Pure TypeScript (`lib/engine/*`): M1–M7, Fair Share, Scanpath, Diverging Flow (`After − Before`), `1s → 3s` Cognitive Funnel, Entropy, WCAG/ΔE2000 guardrails, `claims.check`, SHA-256 Decision Record | MIT · **€0.00 / 0 tokens** | Deterministic client-side compute across live, upload, and recorded runs |
+| **Agent Diagnose & Reflect Gateway** | Groq free-tier chain (`openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b`) → automatic deterministic Offline rules | Free tier / Offline fallback · **€0.00** | ≤ 2 calls/run, prompt ≤ 2,000 tokens; cascades on HTTP 400/404/413/429/5xx; works with no API key |
+| **Live Capture & Variant Render** | Vercel Serverless Functions (Node, 60 s) + `playwright-core` + `@sparticuz/chromium` (< 85 MB uncompressed per function) | Vercel Hobby free tier · **€0.00** | URL runs only (1 capture + ≤ 2 renders); 1-slot concurrency lock; 22 s / 32 s soft budgets |
+| **Bundled Demos & Startup Benchmark** | 3 precomputed demo runs (`public/demo/{brewly,ledgerly,pulse}/`) + empirical `n = 43` startup landing-page benchmark (`public/data/percentiles.json`) | Static assets · **€0.00 / 0 calls** | Zero server calls, zero login, fully reproducible offline |
+| **Total per founder run** | — | **€0.00** | No paid APIs; full local export of CSS, Playwright `.spec.ts`, bookmarklet, and hashed JSON/MD |
+
+---
+
+## 60-Second Judge Verification Checklist
+
+Every claim in EYELINE can be verified directly in the browser in under a minute (start with **Brewly** guided demo for 0 server calls, or click a 1-click Live URL chip on S1):
+
+1. **0:00–0:10 · S1 Studio Entry & Validation** — Confirm the neutral TopBar HUD (`no LLM call yet · €0.00`), single primary CTA, and client-side URL validation (`hello`, `localhost`, or `169.254.*` rejected inline before opening Goal Contract). Pick **Brewly** (guided demo) or a live URL chip.
+2. **0:10–0:20 · Gate 1 — Blind Gaze Bet (S3)** — Click 3 distinct first-look spots (enforced ≥ 24 px apart) before the attention model runs. Locking the bet seals `bet.lockedAt` strictly before `perceptionAt`.
+3. **0:20–0:32 · S4 Attention Reveal & Neuro Signals** — Inspect the 1 s heatmap + approximate scanpath, plain-English **Fair-Share Ratio**, **1 s → 3 s Cognitive Reading Funnel**, **Saliency Certainty (Entropy)** pill, and **Startup CTA Benchmark** badge (`n = 43` live startup landing pages, median `0.764×`, `"CTA auto-picked by heuristic, n=43"`).
+4. **0:32–0:44 · S5 Agent Lab & "Break EYELINE" Red-Team Modal** — Inspect the monochrome **Verification Proof Strip** (`Claims audited · Auto-corrected · Guardrails checked/blocked · Cost €0.00`) and each variant's deterministic **Known trade-off**. Click **Break EYELINE** in the header/S5 to run 3 live deterministic tests:
+   - *Hallucination Bait* → executes real `checkClaims()` on a fabricated stat and shows live correction/drop.
+   - *Reward-Hack Trap* → executes real `preRenderGuard()` on a `2.3:1` contrast + protected-headline declutter variant and shows deterministic rejection.
+   - *SSRF Probe* → calls real `POST /api/capture` with `http://169.254.169.254/latest/meta-data/` and shows live HTTP 400 `blocked_url`.
+5. **0:44–0:52 · Gate 2 — Double-Blind Review & Diverging Flow (S6)** — Variants are deterministically shuffled as **Option A / Option B / Option C** with `V1/V2/...` IDs and scores hidden. Enter a 4+ word rationale per keep/kill decision to unlock **Reveal scores**, inspect the unblinded mapping, and switch the Before/After lens to **Diverging Flow (After − Before)** (Cool Cyan drained distraction → Hot Amber gained attention).
+6. **0:52–1:00 · Gate 3 — Accountability Receipt, Integrity & Exports (S7)** — Review the **4-Row Human vs. AI Accountability Receipt**, click **Verify integrity ✓** (re-runs WebCrypto SHA-256 `verifyRecord()` live), check the factual A/B test duration callout, and export `eyeline.patch.css`, `eyeline-regression.spec.ts`, the **Live Preview Bookmarklet**, or the hashed Decision Record JSON/MD. Open **Model card** to inspect the logged Python ONNX parity table (`0.9997–0.9999` CC).
 
 ---
 
@@ -42,49 +75,40 @@ To install a local Chromium for capture: `npx playwright-core install chromium`.
 
 ---
 
-## Architecture
+## Architecture & Capability Verification Matrix
 
-```mermaid
-flowchart LR
-  subgraph Browser["Browser (no keys, no login)"]
-    UI["7-screen flow<br/>app/(ui), components/"]
-    W["Web Worker<br/>onnxruntime-web WASM<br/>Foveacast V3 1 s + 3 s"]
-    E["lib/engine<br/>metrics M1–M7 · scanpath · bet<br/>ops · guardrails · stats · record"]
-    A["lib/agent/run.ts<br/>diagnose → build → guard →<br/>render → perceive → reflect once"]
-    UI <--> A
-    A --> W
-    A --> E
-    UI --> E
-  end
-  subgraph Vercel["Vercel functions (Node, 60 s)"]
-    C["/api/capture<br/>Playwright + SSRF guard"]
-    R["/api/render<br/>load once, apply CSS,<br/>screenshot each variant"]
-    L["/api/llm<br/>Groq → Groq → Groq → CF →<br/>{fallback:'offline'}"]
-    H["/api/health"]
-  end
-  A -- "URL runs only" --> C
-  A -- "≤ 2 calls" --> R
-  A -- "≤ 2 calls" --> L
-  G0(["Gate 0: goal + CTA"]):::gate --> G1(["Gate 1: blind bet<br/>(model runs only after lock)"]):::gate --> G2(["Gate 2: keep/kill + reason<br/>(scores hidden until done)"]):::gate --> G3(["Gate 3: test plan + export"]):::gate
-  classDef gate fill:#f59e0b,color:#000,stroke:#000
-```
+The system diagram at the top ([docs/architecture.svg](docs/architecture.svg)) separates EYELINE into four layers: **(A) In-Browser 0-Token Zone**, **(B) Vercel Serverless Zone**, **(C) 4 Human Cognitive Gates**, and **(D) 4 Production Export Artifacts**.
 
-**Human gates.** (0) The founder states the goal and confirms the CTA. (1) The founder clicks 3 first-look guesses *before* the model runs. The Decision Record stores `perceptionAt > bet.lockedAt` (`checkIntegrity`). (2) The founder keeps or kills each change with a written reason; scores stay hidden until then. (3) The founder decides whether to run the A/B test.
+**Human gates.** (0) The founder commits to one visitor outcome and confirms the CTA. (1) The founder clicks 3 distinct first-look guesses (≥ 24 px apart) *before* the model runs; the Decision Record seals `perceptionAt > bet.lockedAt` (`checkIntegrity`). (2) The founder reviews double-blind shuffled options (`Option A/B/C`, scores and IDs hidden) and keeps or kills each change with a written rationale (4+ words) before scores reveal. (3) The founder owns the final ship / A/B test call with a tamper-evident SHA-256 receipt.
 
 **Budgets.** At most 2 LLM calls, 2 render calls and 90 s per run. Reflection happens once, only if no variant met the stop rule (fair share ≥ 1.0, or ≥ +20 % relative with ≥ +0.15 fair share). When a variant meets it, `stopReason` names that variant with its CTA change and fair share before → after. If the budget ends without meeting it, `stopReason` says so with the best variant's real numbers and "Weak evidence — consider not shipping". `stopReasonBlind` is the same sentence without the variant or its scores, for screens before the review; the agent log uses it too. `topScore` is the model's top variant for the disagreement prompt after the review. It is `{variantId: null, reason}` when no scored variant gained at least 0.005 pp of CTA attention (for example "No variant changed predicted CTA attention"). There is then no top score and no disagreement prompt. Copy changes (`headline_rewrite`) are checked by the copy guardrails only. They are **never scored by attention**, because a pixel model doesn't read meaning.
+
+### Capability Verification Matrix
+
+| Layer | What It Checks / Blocks | Mechanism & File(s) | Verified By |
+|---|---|---|---|
+| **Model & Preprocessing Integrity** | SHA-256 weight verification (`1s` 31.7 MB first → background `3s`), Pillow-exact BICUBIC + 126 letterbox, deterministic browser maps | `lib/engine/attention.worker.ts`, `lib/hooks/useAttentionModel.ts`, `lib/engine/model.ts` | `tests/preprocess.test.ts`, `tests/model.test.ts`, Python ONNX parity (`0.9997–0.9999` CC across 5 pages) |
+| **SSRF & Network Egress Defense** | Blocks loopback, RFC 1918, `169.254.169.254`, `[::1]`, CGNAT, v4-mapped & NAT64 IPs, DNS rebinding, non-80/443 ports, `*.onnx`/`*.wasm`/trackers, non-HTML binaries (`.pdf`/`.zip`) | `lib/server/ssrf.ts`, in-process TCP proxy `lib/server/egress.ts`, `lib/server/browser.ts` (`context.route`, `openPage`) | `tests/server.test.ts`, `tests/egress.test.ts`, `tests/egressRoute.test.ts` (302→loopback returns 403, 0 secret hits), S5 Red-Team SSRF probe |
+| **Capture / Render Resilience & EU/FR Support** | In-process 1-slot browser semaphore (OOM protection), soft deadlines (`22 s` capture / `32 s` render with CSS fallback), `12 s` screenshot timeout, EU/FR cookie dismissal (`axeptio`, `tout refuser`, `continuer sans accepter`), consent CTA filtering | `lib/server/browser.ts`, `lib/server/capture.ts`, `lib/server/render.ts`, `lib/server/inpage.ts` | `tests/extract.test.ts`, `tests/phase1Hardening.test.ts`, `node scripts/dev/function-sizes.mjs` (< 85 MB/function) |
+| **Prompt-Injection & LLM Gateway Hygiene** | System fence treating `<untrusted_page_data>` as inert data, `<think>...</think>` stripping, Zod schema validation, key redaction, immediate cascade on HTTP `400/404/413/429/5xx` → Offline rules | `lib/server/llm.ts` | `tests/llm.test.ts`, `tests/phase1Hardening.test.ts`, live `scripts/dev/llm-smoke.ts` |
+| **Pre- & Post-Render Design Guardrails** | WCAG 2.1 AA contrast (`4.5:1` / `3:1` large), brand palette `ΔE2000 ≤ 12`, protected-element declutter (never hides headline/CTA/logo/main nav), dark-pattern & ALL-CAPS checks, grounded copy (disabled on text-free uploads), no `@import`/`url(`, post-render fold & non-overlap layout check | `lib/engine/guardrails.ts`, `lib/agent/run.ts`, `lib/server/render.ts` | `tests/guardrails.test.ts`, `tests/color.test.ts`, `tests/phase1Hardening.test.ts`, recorded Brewly `v4` & Pulse `v1` rejections, S5 Red-Team trap |
+| **Claim & Attribution Audit (`claims.check`)** | Checks every cited number in LLM hypotheses against measured metrics/shares/deltas (Unicode-safe `/u` boundaries + M4 element-attribution check); auto-corrects ×100 slips, drops unmatched claims | `lib/agent/claimNumbers.ts` | `tests/claimNumbers.test.ts`, `tests/phase1Hardening.test.ts`, recorded `run.json` audit trails, S5 Red-Team bait |
+| **Human Cognitive Gates & Record Integrity** | Enforces `perceptionAt > bet.lockedAt`, ≥ 24 px bet spacing, double-blind `Option A/B/C` shuffle, 4+ word rationale gate, canonical JSON + WebCrypto SHA-256 `verifyRecord()` | `lib/run/session.ts`, `lib/engine/record.ts`, `components/screens/S{3,6,7}*` | `tests/server.test.ts`, `tests/perception.test.ts`, live S7 `"Verify integrity ✓"` button |
+| **Production Exports & Bundle Safety** | Mobile-safe CSS (`max-width: 100%; box-sizing: border-box`), self-contained `eyeline-regression.spec.ts` (inline WCAG 2.1 + 1440×900 & 390×844 checks, zero `@playwright/test` runtime import), floating ON/OFF preview bookmarklet | `lib/engine/ops.ts`, `lib/export/playwrightSpec.ts`, `lib/export/bookmarklet.ts` | `tests/export.test.ts`, `tests/phase1Hardening.test.ts`, `.nft.json` trace check (`@playwright/test` absent) |
 
 ### Repository layout and ownership
 
 | Path | Owner | Contents |
 |---|---|---|
 | `lib/contracts.ts` | Claude Code | Shared types. The §3 block is frozen; everything else is additive. |
-| `lib/engine/*` | Claude Code | Pure TS, deterministic, 0 tokens: `model`, `metrics`, `scanpath`, `bet`, `color`, `ops`, `guardrails`, `offlineRules`, `stats`, `record`, `perceive`, `imageElements`, `attention.worker`. |
-| `lib/agent/*` | Claude Code | `run.ts` (orchestrator), `clientDeps.ts` (browser wiring). |
-| `lib/hooks/*`, `lib/client/*`, `lib/run/*` | Claude Code | `useAttentionModel()`, typed API client, demo loaders, session/gate helpers. |
-| `lib/server/*`, `app/api/*` | Claude Code | SSRF guard, Playwright capture/render, LLM gateway, rate limiter. |
-| `app/(ui)/*`, `components/*` | Antigravity | The 7 screens. |
+| `lib/engine/*` | Claude Code | Pure TS, deterministic, 0 tokens: `model`, `metrics`, `scanpath`, `bet`, `color`, `ops`, `guardrails`, `offlineRules`, `stats`, `record`, `perceive`, `insights` (Diverging Flow, Cognitive Funnel, Entropy, Trade-offs, Verification Summary, Startup Percentile lookup), `imageElements`, `attention.worker`. |
+| `lib/export/*` | Claude Code | Zero-dependency production exporters: `playwrightSpec.ts` (self-contained `.spec.ts` generator) and `bookmarklet.ts` (live preview console/bookmarklet toggle). |
+| `lib/agent/*` | Claude Code | `run.ts` (orchestrator), `claimNumbers.ts` (numerical & attribution auditor), `clientDeps.ts` (browser wiring). |
+| `lib/hooks/*`, `lib/client/*`, `lib/run/*` | Claude Code | `useAttentionModel()` (1s-first lazy loader), typed API client, demo loaders, session/gate helpers. |
+| `lib/server/*`, `app/api/*` | Claude Code | SSRF + TCP egress guard, 1-slot Playwright capture/render with EU/FR cookie dismissal, LLM gateway, rate limiter. |
+| `app/(ui)/*`, `components/*` | Antigravity | The 7 screens, TopBar HUD, Red-Team & Model Card modals. |
 | `public/demo-sites/*` | Claude Code | Our own fictional pages: **Brewly** (weak CTA, loud hero), **Ledgerly** (cluttered nav and logo cloud), **Pulse** (control). No third-party sites are bundled. |
-| `public/demo/*` | generated | Precomputed runs (`run.json`, screenshots, 8-bit PNG maps, variant shots). |
+| `public/demo/*`, `public/data/*` | generated | Precomputed runs (`run.json`, `run-offline.json`, screenshots, 8-bit PNG maps, variant shots) and empirical `n = 43` startup benchmark (`percentiles.json`). |
 
 ---
 
@@ -236,7 +260,17 @@ When a model fails, the agent log names the reason: the HTTP status, Groq's erro
 
 **Build-time AI (declared):** Claude (Anthropic: chat for planning; Claude Code for the engine, agent, API and tests), Antigravity (Google: the UI), Gemini (Google: ideation and research). No paid AI is used at runtime.
 
-### Credits and attribution
+### Licensing & Attribution (MIT Code/Weights vs. UEyes CC BY 4.0 Dataset)
+
+EYELINE maintains a strict license separation between **software/weights (MIT)** and the **upstream eye-tracking training dataset (CC BY 4.0)**:
+
+| Asset | License | Obligation / Scope |
+|---|---|---|
+| **EYELINE application, engine, agent, exporters & tests** | **MIT** | Permissive code license; zero proprietary dependencies |
+| **Foveacast V3 ONNX weights** (`foveacast-training`) & **MSI-Net** architecture | **MIT** | Derived from UEyes training data; retain upstream MIT notices and UEyes citation |
+| **ONNX Runtime Web**, **@sparticuz/chromium** / **Playwright** | **MIT** / **Apache-2.0** | Standard open-source runtime licenses |
+| **UEyes eye-tracking dataset** (upstream training data) | **CC BY 4.0** | **Attribution required** — citation travels with the Model Card modal, exports, and repository |
+
 - **UEyes** (training data). Jiang, Y., Leiva, L. A., Rezazadegan Tavakoli, H., Houssel, P. R. B., Kylmälä, J., & Oulasvirta, A. (2023). *UEyes: Understanding Visual Saliency across User Interface Types.* CHI '23, Article 285. [doi:10.1145/3544548.3581096](https://doi.org/10.1145/3544548.3581096). Dataset licensed **CC BY 4.0**: **citation required**. The fine-tuned weights EYELINE ships are derived from it.
 - **MSI-Net** (architecture). Kroner, A., Senden, M., Driessens, K., & Goebel, R. (2020). *Contextual Encoder-Decoder Network for Visual Saliency Prediction.* Neural Networks 129, 261–270. [doi:10.1016/j.neunet.2020.05.004](https://doi.org/10.1016/j.neunet.2020.05.004). **MIT** licence.
 - **Foveacast** and **foveacast-training** (fine-tuned ONNX weights, preprocessing contract, published accuracy numbers). Ken Hawkins, [github.com/khawkins98/Foveacast](https://github.com/khawkins98/Foveacast) and [github.com/khawkins98/foveacast-training](https://github.com/khawkins98/foveacast-training). **MIT** licence.
@@ -296,3 +330,6 @@ The suite covers:
 - Egress guard: refuses private targets; can't bind → `EGRESS_UNAVAILABLE` and Chromium is never launched.
 - Preprocessing: byte-for-byte equal to Pillow's BICUBIC resize; letterbox geometry; Python-style rounding.
 - **The real INT8 model is deterministic across two sessions**, and a lone dark box on white gets the map peak (38.5 px from its centre).
+- Phase 1 neuro insights (`insights.test.ts`): Diverging Flow (`After − Before` cyan/amber RGBA & shift mass), `1s → 3s` Cognitive Reading Funnel verdicts, Shannon entropy certainty, deterministic `OP_TRADEOFFS`, `getVerificationSummary()`, and `lookupStartupPercentile()` (returning `null` when absent).
+- Production exporters (`export.test.ts`): self-contained Playwright `.spec.ts` (inline WCAG 2.1 luminance + desktop/mobile fold checks, zero `@playwright/test` app import) and live preview bookmarklet / console snippet.
+- Hardening (`phase1Hardening.test.ts` & `extract.test.ts`): EU/French cookie dismissal & consent CTA filtering, Unicode-safe `/u` claim boundaries + M4 element-attribution check, `<think>` stripping & `<untrusted_page_data>` prompt fencing, upload text-free `headline_rewrite` disablement, mobile-safe CSS widths.
