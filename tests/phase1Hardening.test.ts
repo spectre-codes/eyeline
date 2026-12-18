@@ -357,6 +357,39 @@ describe('claimNumbers: Unicode French boundaries & M4 attribution check', () =>
     expect(clean.step.summary).toMatch(/all match the measurements/);
     expect(clean.hypotheses[0].claim).not.toMatch(/note:/);
   });
+
+  it('does not leak SUBJECT_WORDS RegExp lastIndex across M4 checks into subsequent checkClaims calls', () => {
+    // First call triggers clauseSubjectsOf() with "CTA" late in the clause
+    checkClaims([{
+      id: 'm4-trigger',
+      claim: 'First glance shows the primary CTA and 42.16% is shown.',
+      evidenceMetricIds: ['M4'],
+      ops: [],
+      kind: 'attention',
+    }], payload);
+
+    // Subsequent call (identical to RedTeamModal Probe 1) must still match "CTA" at index 4 and auto-correct 14% -> 0.142%
+    const bait = checkClaims([
+      {
+        id: 'bait-1',
+        claim: 'The CTA gets only 14% of first-glance attention.',
+        evidenceMetricIds: ['M1'],
+        ops: [{ opId: 'cta_emphasis', targetElId: 'cta' }],
+        kind: 'attention',
+      },
+      {
+        id: 'bait-2',
+        claim: 'The CTA loses 88.5% of visitors to checkout friction.',
+        evidenceMetricIds: ['M1'],
+        ops: [{ opId: 'cta_scale', targetElId: 'cta' }],
+        kind: 'attention',
+      },
+    ], payload);
+    expect(bait.hypotheses).toHaveLength(1);
+    expect(bait.hypotheses[0].claim).toBe('The CTA gets only 0.142% of first-glance attention.');
+    expect(bait.step.summary).toMatch(/corrected 14% → 0\.142% \(M1\)/);
+    expect(bait.step.summary).toMatch(/dropped hypothesis 2/);
+  });
 });
 
 describe('Mobile-safe CSS ops (lib/engine/ops.ts)', () => {

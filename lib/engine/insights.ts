@@ -134,6 +134,7 @@ export function computeCognitiveFunnel(
   p3s:Perception|undefined,
   ctaElId:string,
   elements:El[],
+  opts?:{ ctaFairShare1s?:number; ctaFairShare3s?:number },
 ): CognitiveFunnel {
   const headline1sPct = round1(
     elements.some((e) => e.role === 'headline')
@@ -142,19 +143,24 @@ export function computeCognitiveFunnel(
   );
   const cta1sPct = round3(elSharePct(p1s, ctaElId) ?? metricVal(p1s, METRIC.cta_share) ?? 0);
   const hero1sPct = round1(roleSharePct(p1s, elements, 'hero_media'));
+  const fair1s = opts?.ctaFairShare1s;
+  const fair3s = opts?.ctaFairShare3s;
 
   if (!p3s) {
     let verdict:CognitiveFunnelVerdict;
     let summary:string;
+    const isFairHealthy1s = typeof fair1s === 'number' && Number.isFinite(fair1s) && fair1s >= 1.0;
     if (hero1sPct > headline1sPct && hero1sPct >= 20) {
       verdict = 'hero_hijack';
       summary = `Hero imagery captures ${fmtPct(hero1sPct)} of first-second attention (vs ${fmtPct(headline1sPct)} on the headline), pulling focus away from the CTA (${fmtPct(cta1sPct)} at 1s; 3s handover pending).`;
-    } else if (cta1sPct < 0.8) {
+    } else if (!isFairHealthy1s && cta1sPct < 0.8) {
       verdict = 'cta_starved';
       summary = `At 1s, the headline takes ${fmtPct(headline1sPct)} while the CTA gets only ${fmtPct(cta1sPct)} — competing elements are starving the call to action (3s handover pending).`;
     } else {
       verdict = 'healthy';
-      summary = `Clean first glance: the headline captures ${fmtPct(headline1sPct)} and the CTA already draws ${fmtPct(cta1sPct)} at 1s (3s handover pending).`;
+      summary = isFairHealthy1s
+        ? `Clean first glance: the headline captures ${fmtPct(headline1sPct)} and the CTA already earns ${fair1s!.toFixed(2)}× its fair share (${fmtPct(cta1sPct)} at 1s; 3s handover pending).`
+        : `Clean first glance: the headline captures ${fmtPct(headline1sPct)} and the CTA already draws ${fmtPct(cta1sPct)} at 1s (3s handover pending).`;
     }
     return {
       verdict,
@@ -174,6 +180,9 @@ export function computeCognitiveFunnel(
   const cta3sPct = round3(elSharePct(p3s, ctaElId) ?? metricVal(p3s, METRIC.cta_share) ?? 0);
   const hero3sPct = round1(roleSharePct(p3s, elements, 'hero_media'));
   const ctaHandoverDeltaPct = round3(cta3sPct - cta1sPct);
+  const isFairHealthy =
+    (typeof fair3s === 'number' && Number.isFinite(fair3s) && fair3s >= 1.0) ||
+    (fair3s === undefined && typeof fair1s === 'number' && Number.isFinite(fair1s) && fair1s >= 1.0);
 
   let verdict:CognitiveFunnelVerdict;
   let summary:string;
@@ -181,17 +190,18 @@ export function computeCognitiveFunnel(
   const heroHijacked =
     (hero1sPct > headline1sPct && hero1sPct >= 20) ||
     (hero3sPct > headline3sPct && hero3sPct >= 20) ||
-    (hero1sPct >= 25 && cta1sPct < 0.5 && cta3sPct < 1.0);
+    (!isFairHealthy && hero1sPct >= 25 && cta1sPct < 0.5 && cta3sPct < 1.0);
 
   if (heroHijacked) {
     verdict = 'hero_hijack';
     summary = `Hero imagery hijacks the first glance (${fmtPct(hero1sPct)} at 1s vs ${fmtPct(headline1sPct)} on the headline), leaving the CTA under-served (${fmtPct(cta1sPct)} at 1s → ${fmtPct(cta3sPct)} at 3s).`;
-  } else if (cta3sPct < 0.8 || (cta3sPct < 1.0 && ctaHandoverDeltaPct <= 0.05)) {
+  } else if (!isFairHealthy && (cta3sPct < 0.8 || (cta3sPct < 1.0 && ctaHandoverDeltaPct <= 0.05))) {
     verdict = 'cta_starved';
     summary = `The headline holds attention (${fmtPct(headline1sPct)} at 1s → ${fmtPct(headline3sPct)} at 3s), but the CTA stays starved (${fmtPct(cta1sPct)} → ${fmtPct(cta3sPct)} at 3s) instead of receiving a strong handover.`;
   } else {
     verdict = 'healthy';
-    summary = `Strong 1s-to-3s handover: the headline anchors the first glance (${fmtPct(headline1sPct)} at 1s → ${fmtPct(headline3sPct)} at 3s) and attention flows cleanly to the CTA (${fmtPct(cta1sPct)} → ${fmtPct(cta3sPct)}).`;
+    const fairNote = isFairHealthy ? ` (${(fair3s ?? fair1s)!.toFixed(2)}× fair share)` : '';
+    summary = `Strong 1s-to-3s handover: the headline anchors the first glance (${fmtPct(headline1sPct)} at 1s → ${fmtPct(headline3sPct)} at 3s) and attention flows cleanly to the CTA (${fmtPct(cta1sPct)} → ${fmtPct(cta3sPct)}${fairNote}).`;
   }
 
   return {

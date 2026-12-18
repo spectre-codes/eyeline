@@ -79,6 +79,7 @@ const BOUNDARY = /[.;!?](?:\s|$)/gu;
 
 function clauseAround(text:string, start:number, end:number): { before:string; clause:string } {
   let from = 0, to = text.length;
+  BOUNDARY.lastIndex = 0;
   for (const m of text.matchAll(BOUNDARY)) {
     if (m.index! + 1 <= start) from = m.index! + m[0].length;
     else if (m.index! >= end) { to = m.index!; break; }
@@ -98,7 +99,11 @@ const LEAK_OR_OTHER_WORDING = uWord('leak(?:s|ed|ing|age)?|non-goal|other|autres
 function subjectsOf(before:string, after:string, clause:string): Subject[] {
   if (/^\s+(?:[\p{L}-]+\s+)?(?:elements?|éléments?)(?![\p{L}\p{N}_])/iu.test(after)) return ['elements'];
   let best:{ at:number; subject:Subject }|undefined;
-  for (const [re, subject] of SUBJECT_WORDS) for (const m of before.matchAll(re)) if (!best || m.index! >= best.at) best = { at: m.index!, subject };
+  for (const [re, subject] of SUBJECT_WORDS) {
+    re.lastIndex = 0;
+    for (const m of before.matchAll(re)) if (!best || m.index! >= best.at) best = { at: m.index!, subject };
+    re.lastIndex = 0;
+  }
   const out:Subject[] = best ? [best.subject] : [];
   if (out.length && LEAK_WORDING.test(clause) && !out.includes('leak')) out.push('leak');
   return out;
@@ -108,7 +113,9 @@ function clauseSubjectsOf(clause:string): Set<Subject> {
   const out = new Set<Subject>();
   for (const [re, subject] of SUBJECT_WORDS) {
     re.lastIndex = 0;
-    if (re.test(clause)) out.add(subject);
+    const hit = re.test(clause);
+    re.lastIndex = 0;
+    if (hit) out.add(subject);
   }
   return out;
 }
@@ -137,6 +144,7 @@ export function checkClaimNumbers(claim:string, pool:Measured[], opts:{ citesM4?
   const edits:{ start:number; end:number; to:string }[] = [];
   const m4 = pool.find((x) => x.label === 'M4' && x.kind === 'pct');
   let numbers = 0;
+  NUM_RE.lastIndex = 0;
   for (const m of masked.matchAll(NUM_RE)) {
     numbers++;
     const [token, , int, dec = '', unitRaw = ''] = m;

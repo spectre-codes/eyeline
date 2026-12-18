@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
-import { OP_IDS, type DemoRun, type Perception, type PercentileTable } from '@/lib/contracts';
+import { OP_IDS, type DemoRun, type El, type Perception, type PercentileTable } from '@/lib/contracts';
 import {
   OP_TRADEOFFS,
   computeCognitiveFunnel,
@@ -94,6 +94,31 @@ describe('computeCognitiveFunnel', () => {
     expect(funnel.verdict).toBe('hero_hijack');
     expect(funnel.summary).toMatch(/3s handover pending/i);
     expect(funnel.cta3sPct).toBeUndefined();
+  });
+
+  it('classifies compact high-fair-share CTAs (e.g. linear.app 0.596%, 1.69x fair share) as healthy rather than cta_starved', () => {
+    const els:El[] = [
+      { id: 'h', role: 'headline', bbox: [80, 120, 600, 120] },
+      { id: 'cta', role: 'cta_primary', bbox: [80, 300, 114, 40] },
+    ];
+    const p1:Perception = {
+      durationS: 1,
+      map: new Float32Array(1),
+      mapW: 1,
+      mapH: 1,
+      elShares: [
+        { id: 'h', share: 0.22, density: 0.001, rank: 1 },
+        { id: 'cta', share: 0.00596, density: 0.0005, rank: 2 },
+      ],
+      scanpath: [],
+      metrics: [],
+    };
+    const healthy = computeCognitiveFunnel(p1, undefined, 'cta', els, { ctaFairShare1s: 1.69 });
+    expect(healthy.verdict).toBe('healthy');
+    expect(healthy.summary).toMatch(/1\.69× its fair share/);
+
+    const starved = computeCognitiveFunnel(p1, undefined, 'cta', els, { ctaFairShare1s: 0.41 });
+    expect(starved.verdict).toBe('cta_starved');
   });
 });
 

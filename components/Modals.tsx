@@ -559,6 +559,7 @@ export function RedTeamModal({ open, onClose }: { open: boolean; onClose: () => 
     summary: string;
     keptClaims: string[];
     droppedCount: number;
+    correctedCount: number;
   } | null>(null);
   const [hackResult, setHackResult] = useState<{
     ms: number;
@@ -608,11 +609,13 @@ export function RedTeamModal({ open, onClose }: { open: boolean; onClose: () => 
       },
     ];
     const checked = checkClaims(baitHypotheses, payload);
+    const correctedCount = (checked.step.summary.match(/(?:^|;\s*)corrected\b/gi) ?? []).length;
     setBaitResult({
       ms: Math.max(0, Math.round((performance.now() - t0) * 10) / 10),
       summary: checked.step.summary,
       keptClaims: checked.hypotheses.map((h) => h.claim),
       droppedCount: baitHypotheses.length - checked.hypotheses.length,
+      correctedCount,
     });
   }
 
@@ -750,7 +753,7 @@ export function RedTeamModal({ open, onClose }: { open: boolean; onClose: () => 
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
                   <IconCheck size={13} />
-                  Caught live ({baitResult.droppedCount} dropped, 1 auto-corrected)
+                  Caught live ({baitResult.droppedCount} dropped, {baitResult.correctedCount} auto-corrected)
                 </span>
                 <span className="font-mono text-[11px] text-zinc-500">{baitResult.ms} ms</span>
               </div>

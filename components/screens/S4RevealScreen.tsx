@@ -166,10 +166,14 @@ export function S4RevealScreen({
       ? fairShareOf(desktop1sCtaRow, desktopShot.width, desktopShot.height)
       : null;
 
-  const cognitiveFunnel = useMemo(
-    () => (p1s ? computeCognitiveFunnel(p1s, p3s, ctaElId, activeElements) : null),
-    [p1s, p3s, ctaElId, activeElements],
-  );
+  const cognitiveFunnel = useMemo(() => {
+    if (!p1s) return null;
+    const row1s = p1s.elShares.find((s) => s.id === ctaElId);
+    const row3s = p3s?.elShares.find((s) => s.id === ctaElId);
+    const ctaFairShare1s = activeShot ? fairShareOf(row1s, activeShot.width, activeShot.height) : undefined;
+    const ctaFairShare3s = p3s && activeShot ? fairShareOf(row3s, activeShot.width, activeShot.height) : undefined;
+    return computeCognitiveFunnel(p1s, p3s, ctaElId, activeElements, { ctaFairShare1s, ctaFairShare3s });
+  }, [p1s, p3s, ctaElId, activeElements, activeShot]);
 
   const saliencyCertainty = useMemo(
     () => (activePerception ? computeSaliencyCertainty(activePerception.map) : null),
