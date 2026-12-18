@@ -36,7 +36,13 @@ import type {
   VariantPerceptionsMap,
 } from './types';
 import { TopBar } from './TopBar';
-import { AiDisclosureModal, CreditsModal, GuidedCoachBanner, ModelCardModal } from './Modals';
+import {
+  AiDisclosureModal,
+  CreditsModal,
+  GuidedCoachBanner,
+  ModelCardModal,
+  RedTeamModal,
+} from './Modals';
 import { S1GoalScreen, type S1SubmitPayload } from './screens/S1GoalScreen';
 import { S2CaptureScreen } from './screens/S2CaptureScreen';
 import { S3BetScreen } from './screens/S3BetScreen';
@@ -49,13 +55,20 @@ import { S7ExportScreen } from './screens/S7ExportScreen';
 async function decodeUploadedImage(file: File): Promise<{
   capture: CaptureOut;
   meta: UploadImageMeta;
+  cropped: boolean;
 }> {
   const bitmap = await createImageBitmap(file);
   const maxW = 1440;
   const maxH = 1200;
-  const scale = Math.min(1, maxW / bitmap.width, maxH / bitmap.height);
-  const width = Math.max(100, Math.round(bitmap.width * scale));
-  const height = Math.max(100, Math.round(bitmap.height * scale));
+  const cropped = bitmap.height / bitmap.width > 1.25;
+  const srcW = bitmap.width;
+  const srcH = cropped ? Math.round(bitmap.width * 0.625) : bitmap.height;
+
+  const scale = Math.min(1, maxW / srcW, maxH / srcH);
+  const width = Math.max(100, Math.round(srcW * scale));
+  const height = cropped
+    ? Math.max(100, Math.round(width * 0.625))
+    : Math.max(100, Math.round(srcH * scale));
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -65,7 +78,7 @@ async function decodeUploadedImage(file: File): Promise<{
     bitmap.close();
     throw new Error('Could not initialize 2D canvas');
   }
-  ctx.drawImage(bitmap, 0, 0, width, height);
+  ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, width, height);
   bitmap.close();
 
   const imgData = ctx.getImageData(0, 0, width, height);
@@ -83,6 +96,9 @@ async function decodeUploadedImage(file: File): Promise<{
     palette,
     notes: [
       'Loaded screenshot locally in your browser (never uploaded to a server)',
+      ...(cropped
+        ? ['Cropped to above-the-fold hero to match Foveacast\'s training distribution']
+        : []),
       `Image normalized to ${width}×${height} px`,
       `Detected ${blocks.length} visual layout blocks`,
       note,
@@ -93,6 +109,7 @@ async function decodeUploadedImage(file: File): Promise<{
   return {
     capture,
     meta: { fileName: file.name || 'uploaded-screenshot.png', width, height, rgba: imgData.data },
+    cropped,
   };
 }
 
@@ -156,6 +173,7 @@ export function EyelineApp() {
   const [disclosureOpen, setDisclosureOpen] = useState(false);
   const [modelCardOpen, setModelCardOpen] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [redTeamOpen, setRedTeamOpen] = useState(false);
 
   // Cleanup active agent abort controller on unmount
   useEffect(() => {
@@ -164,14 +182,26 @@ export function EyelineApp() {
     };
   }, []);
 
-  // Derive live Frugality HUD strictly from AgentSteps + active replay provenance
+  // Confirm before accidental reload or swipe-back during active steps (S2–S6)
+  useEffect(() => {
+    if (currentStep < 1 || currentStep > 5) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [currentStep]);
+
+  // Derive live Frugality HUD strictly from AgentSteps + active replay provenance (neutral on S1)
   const hud: HudSummary = useMemo(() => {
     const h = hudFromSteps(agentSteps);
     const notesText = (session.agent?.notes ?? []).join(' ');
     const stepText = agentSteps.map((s) => s.summary).join(' ');
     const combined = `${notesText} ${stepText}`;
     const rateLimited = /rate.?limit|429/i.test(combined);
-    const activeReplay = session.agent?.replay ?? activeDemo?.run.agent.replay ?? null;
+    const activeReplay =
+      currentStep > 0 ? (session.agent?.replay ?? activeDemo?.run.agent.replay ?? null) : null;
     const hasAgentActivity = agentSteps.length > 0 || Boolean(session.agent);
     return {
       llmCalls: h.llmCalls,
@@ -186,7 +216,7 @@ export function EyelineApp() {
       replay: activeReplay,
       hasAgentActivity,
     };
-  }, [agentSteps, session.agent, activeDemo]);
+  }, [agentSteps, session.agent, activeDemo, currentStep]);
 
   const resetToStart = useCallback(() => {
     agentAbortRef.current?.abort();
@@ -241,7 +271,7 @@ export function EyelineApp() {
   /** S1: Decode uploaded screenshot locally */
   const handleUploadFile = useCallback(async (file: File) => {
     try {
-      const { capture, meta } = await decodeUploadedImage(file);
+      const { capture, meta, cropped } = await decodeUploadedImage(file);
       setPendingUploadCapture(capture);
       setUploadMeta(meta);
       setActiveDemo(null);
@@ -250,6 +280,7 @@ export function EyelineApp() {
         width: meta.width,
         height: meta.height,
         blocks: capture.elements.desktop.length,
+        cropped,
       };
     } catch {
       return null;
@@ -511,6 +542,20 @@ export function EyelineApp() {
         });
         setCurrentStep(3);
         setMaxReachedStep((m) => (Math.max(m, 3) as StepIndex));
+
+        // Hydrate desktop 3s immediately for bundled demos (zero server calls) so S4's 1s→3s funnel is ready right away
+        if (activeDemo) {
+          void computePerceptionFor('desktop', 3, cap, ctaId, activeDemo)
+            .then((p3) => {
+              setPerceptions((prev) => ({
+                ...prev,
+                desktop: { ...(prev.desktop ?? {}), 3: p3 },
+              }));
+            })
+            .catch(() => {
+              /* Non-fatal */
+            });
+        }
       } catch (e) {
         setPerceptionError((e as Error).message || 'Attention prediction failed in browser worker.');
       } finally {
@@ -692,7 +737,7 @@ export function EyelineApp() {
   const coachVisible = Boolean(activeDemo?.guided && !coachDismissed);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#0c0c0e] text-zinc-100">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-[#0c0c0e] text-zinc-100">
       <TopBar
         currentStep={currentStep}
         maxReachedStep={maxReachedStep}
@@ -701,6 +746,7 @@ export function EyelineApp() {
         hud={hud}
         onNavigateStep={(s) => setCurrentStep(s)}
         onOpenDisclosure={() => setDisclosureOpen(true)}
+        onOpenRedTeam={() => setRedTeamOpen(true)}
         onResetHome={resetToStart}
       />
 
@@ -719,7 +765,7 @@ export function EyelineApp() {
       )}
 
       {/* Main screen stage */}
-      <main className="flex-1">
+      <main className="min-w-0 flex-1">
         {currentStep === 0 && (
           <S1GoalScreen
             modelState={model.state}
@@ -826,6 +872,7 @@ export function EyelineApp() {
             reviewLocked={Boolean(session.review?.scoresRevealedAt)}
             onSwitchRecordedSet={activeDemo ? handleSwitchRecordedSet : undefined}
             onSkipDemoReplay={activeDemo ? handleSkipDemoReplay : undefined}
+            onOpenRedTeam={() => setRedTeamOpen(true)}
             onContinueToReview={handleContinueToReview}
           />
         )}
@@ -843,6 +890,7 @@ export function EyelineApp() {
               agent={session.agent}
               variantPerceptions={variantPerceptions}
               savedReview={session.review}
+              sessionSeed={session.runId}
               hideSubtitle={coachVisible}
               onRevealScores={handleRevealScores}
               onUpdateDisagreement={handleUpdateDisagreement}
@@ -885,6 +933,13 @@ export function EyelineApp() {
             </button>
             <button
               type="button"
+              onClick={() => setRedTeamOpen(true)}
+              className="text-zinc-400 underline decoration-zinc-700 underline-offset-4 transition-colors hover:text-zinc-200"
+            >
+              Break EYELINE
+            </button>
+            <button
+              type="button"
               onClick={() => setDisclosureOpen(true)}
               className="text-zinc-400 underline decoration-zinc-700 underline-offset-4 transition-colors hover:text-zinc-200"
             >
@@ -903,6 +958,7 @@ export function EyelineApp() {
       />
       <ModelCardModal open={modelCardOpen} onClose={() => setModelCardOpen(false)} />
       <CreditsModal open={creditsOpen} onClose={() => setCreditsOpen(false)} />
+      <RedTeamModal open={redTeamOpen} onClose={() => setRedTeamOpen(false)} />
     </div>
   );
 }

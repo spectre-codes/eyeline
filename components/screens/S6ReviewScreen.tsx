@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentResult,
   BBox,
@@ -14,6 +14,7 @@ import type {
 import { METRIC, OP_LABELS } from '@/lib/contracts';
 import { topScore } from '@/lib/agent/run';
 import { formatDeltaPp, formatRelPct, formatSharePct } from '@/lib/engine/ctaStats';
+import { divergingFlowRGBA, OP_TRADEOFFS } from '@/lib/engine/insights';
 import { reasonQuality } from '@/lib/run/session';
 import { formatBlockDetail, formatFairShare, formatVariantPillDelta, summarizeOpLabels } from '../format';
 import { HeatmapCanvas, InfernoLegend, formatRole } from '../HeatmapCanvas';
@@ -40,6 +41,7 @@ export type S6ReviewScreenProps = {
   agent: AgentResult;
   variantPerceptions: VariantPerceptionsMap;
   savedReview?: ReviewState;
+  sessionSeed?: string;
   hideSubtitle?: boolean;
   onRevealScores: (review: ReviewState) => void;
   onUpdateDisagreement: (disagreement?: ReviewState['disagreement']) => void;
@@ -51,10 +53,41 @@ type DraftDecision = {
   reason: string;
 };
 
+type CompareLens = 'clean' | 'heatmaps' | 'diverging';
+
 const opKey = (variantId: string, opId: OpId, idx: number) => `${variantId}::${opId}::${idx}`;
 
 function normalizeReason(reason: string): string {
   return reason.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Deterministic per-session FNV-1a seeded Fisher-Yates shuffle (breaks V1-first order bias). */
+function shuffleDeterministically<T extends { id: string }>(items: T[], seedStr: string): T[] {
+  if (items.length <= 1) return [...items];
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const nextRand = () => {
+    h = (Math.imul(1664525, h) + 1013904223) >>> 0;
+    return h / 0x100000000;
+  };
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  // Ensure order actually differs from raw V1..Vn order when there are >= 2 items
+  if (copy.every((item, idx) => item.id === items[idx].id)) {
+    const first = copy.shift()!;
+    copy.push(first);
+  }
+  return copy;
+}
+
+function optionLetter(idx: number): string {
+  return `Option ${String.fromCharCode(65 + (idx % 26))}`;
 }
 
 /** Look up VariantCtaStats for a variant from agent.ctaStats (zero recomputation). */
@@ -72,18 +105,40 @@ function formatMetricVal(value: number, unit?: string, metricId?: string): strin
   return unit === '%' || unit === ':1' ? `${value}${unit}` : `${value} ${unit}`;
 }
 
-/** Customer.io-style interactive Before/After split slider with optional Inferno heatmap toggle */
+function DivergingFlowLegend({ netShiftMass }: { netShiftMass: number }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+      <span className="font-medium text-cyan-300">Drained</span>
+      <span className="text-zinc-600">←</span>
+      <div
+        className="h-2 w-28 rounded-full border border-white/10"
+        style={{
+          background:
+            'linear-gradient(90deg, rgb(6,182,212) 0%, rgb(8,145,178) 28%, rgba(24,24,27,0.7) 50%, rgb(217,119,6) 72%, rgb(253,224,71) 100%)',
+        }}
+        aria-label="Diverging attention flow from cool cyan drained distraction through zero to hot amber gained attention"
+      />
+      <span className="text-zinc-600">→</span>
+      <span className="font-medium text-amber-300">Gained</span>
+      <span className="font-mono text-zinc-500">
+        · {(netShiftMass * 100).toFixed(1)}% shifted
+      </span>
+    </div>
+  );
+}
+
+/** Interactive Before/After viewer with Clean, Inferno Heatmaps, and Diverging Flow (After − Before) lenses */
 function BeforeAfterSlider({
   originalShot,
   variantShot,
-  variantId,
+  variantLabel,
   ctaBbox,
   baselinePerception,
   variantPerception,
 }: {
   originalShot: Shot;
   variantShot: Shot;
-  variantId: string;
+  variantLabel: string;
   ctaBbox?: BBox;
   baselinePerception: Perception;
   variantPerception?: Perception;
@@ -96,32 +151,97 @@ function BeforeAfterSlider({
         )
       : 50;
   const [splitPct, setSplitPct] = useState(defaultSplitPct);
-  const [showHeatmap, setShowHeatmap] = useState(false);
-  const [opacity, setOpacity] = useState(0.68);
+  const [lens, setLens] = useState<CompareLens>('clean');
+  const [opacity, setOpacity] = useState(0.74);
+  const flowCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const flowResult = useMemo(() => {
+    if (!variantPerception) return null;
+    if (
+      baselinePerception.mapW !== variantPerception.mapW ||
+      baselinePerception.mapH !== variantPerception.mapH
+    ) {
+      return null;
+    }
+    return divergingFlowRGBA(baselinePerception.map, variantPerception.map);
+  }, [baselinePerception, variantPerception]);
+
+  useEffect(() => {
+    if (lens !== 'diverging' || !flowResult || !flowCanvasRef.current) return;
+    const canvas = flowCanvasRef.current;
+    canvas.width = baselinePerception.mapW;
+    canvas.height = baselinePerception.mapH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const imgData = ctx.createImageData(baselinePerception.mapW, baselinePerception.mapH);
+    imgData.data.set(flowResult.rgba);
+    ctx.putImageData(imgData, 0, 0);
+  }, [lens, flowResult, baselinePerception.mapW, baselinePerception.mapH]);
+
+  const showHeatmaps = lens === 'heatmaps';
+  const showDiverging = lens === 'diverging' && Boolean(flowResult);
 
   return (
-    <div className="rounded-xl border border-zinc-800 bg-[#131316] p-3">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-300">Left: Original</span>
-          <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-200">
-            Right: {variantId.toUpperCase()}
-          </span>
+    <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-zinc-800 bg-[#131316] p-3">
+      <div className="mb-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2 px-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showDiverging ? (
+            <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-200">
+              Attention delta: {variantLabel} − Original
+            </span>
+          ) : (
+            <>
+              <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-300">Left: Original</span>
+              <span className="rounded-md bg-[#1a1a1f] px-2 py-0.5 text-zinc-200">
+                Right: {variantLabel}
+              </span>
+            </>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
           {variantPerception && (
             <>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={showHeatmap}
-                  onChange={(e) => setShowHeatmap(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-amber-500"
-                />
-                <span>Overlay heatmaps</span>
-              </label>
-              {showHeatmap && (
+              <div
+                role="group"
+                aria-label="Comparison lens"
+                data-testid="compare-lens-toggle"
+                className="flex max-w-full flex-wrap rounded-lg bg-[#1a1a1f] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLens('clean')}
+                  className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                    lens === 'clean' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Split
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLens('heatmaps')}
+                  className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                    lens === 'heatmaps' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Heatmaps
+                </button>
+                {flowResult && (
+                  <button
+                    type="button"
+                    data-testid="lens-diverging-btn"
+                    onClick={() => setLens('diverging')}
+                    className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                      lens === 'diverging'
+                        ? 'bg-amber-500/20 text-amber-200'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Diverging Flow (After − Before)
+                  </button>
+                )}
+              </div>
+              {lens !== 'clean' && (
                 <label className="flex items-center gap-1.5 text-zinc-400">
                   <input
                     type="range"
@@ -131,7 +251,7 @@ function BeforeAfterSlider({
                     value={opacity}
                     onChange={(e) => setOpacity(parseFloat(e.target.value))}
                     className="eyeline-range w-20"
-                    aria-label="Comparison heatmap opacity"
+                    aria-label="Comparison overlay opacity"
                   />
                   <span className="font-mono text-xs">{Math.round(opacity * 100)}%</span>
                 </label>
@@ -141,63 +261,108 @@ function BeforeAfterSlider({
         </div>
       </div>
 
-      {/* Layered split container */}
-      <div
-        className="relative w-full overflow-hidden rounded-lg bg-zinc-950 select-none"
-        style={{ aspectRatio: `${originalShot.width} / ${originalShot.height}` }}
-      >
-        <div className="absolute inset-0">
-          <HeatmapCanvas
-            shot={variantShot}
-            perception={showHeatmap ? variantPerception : null}
-            showHeatmap={showHeatmap}
-            heatmapOpacity={opacity}
-            showScanpath={showHeatmap}
-            className="h-full w-full rounded-none border-0"
-            imgAlt={`Variant ${variantId} after changes`}
-          />
-        </div>
-
+      {/* Viewer stage: Diverging Flow overlay OR Split Slider */}
+      {showDiverging && flowResult ? (
         <div
-          className="absolute inset-0"
-          style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+          data-testid="diverging-flow-stage"
+          className="relative w-full overflow-hidden rounded-lg bg-zinc-950 select-none"
+          style={{ aspectRatio: `${originalShot.width} / ${originalShot.height}` }}
         >
-          <HeatmapCanvas
-            shot={originalShot}
-            perception={showHeatmap ? baselinePerception : null}
-            showHeatmap={showHeatmap}
-            heatmapOpacity={opacity}
-            showScanpath={showHeatmap}
-            className="h-full w-full rounded-none border-0"
-            imgAlt="Original landing page before changes"
+          <img
+            src={variantShot.dataUrl}
+            alt={`${variantLabel} with diverging attention flow overlay`}
+            draggable={false}
+            className="block h-full w-full object-contain brightness-[0.82]"
           />
+          <canvas
+            ref={flowCanvasRef}
+            aria-label="Diverging attention shift overlay: cool cyan drained distraction, hot amber gained attention"
+            className="pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-150"
+            style={{ opacity }}
+          />
+          {ctaBbox && (
+            <svg
+              viewBox={`0 0 ${originalShot.width} ${originalShot.height}`}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              aria-hidden="true"
+            >
+              <rect
+                x={ctaBbox[0]}
+                y={ctaBbox[1]}
+                width={ctaBbox[2]}
+                height={ctaBbox[3]}
+                rx={4}
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth={2.5}
+                strokeDasharray="6 4"
+              />
+            </svg>
+          )}
         </div>
-
-        {/* Vertical divider handle */}
+      ) : (
         <div
-          className="pointer-events-none absolute top-0 bottom-0 z-10 w-0.5 bg-zinc-100 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
-          style={{ left: `${splitPct}%` }}
+          className="relative w-full overflow-hidden rounded-lg bg-zinc-950 select-none"
+          style={{ aspectRatio: `${originalShot.width} / ${originalShot.height}` }}
         >
-          <div className="absolute top-1/2 left-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-zinc-950 bg-zinc-100 text-zinc-950 shadow-lg">
-            <IconSliders size={14} />
+          <div className="absolute inset-0">
+            <HeatmapCanvas
+              shot={variantShot}
+              perception={showHeatmaps ? variantPerception : null}
+              showHeatmap={showHeatmaps}
+              heatmapOpacity={opacity}
+              showScanpath={showHeatmaps}
+              className="h-full w-full rounded-none border-0"
+              imgAlt={`${variantLabel} after changes`}
+            />
           </div>
+
+          <div
+            className="absolute inset-0"
+            style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+          >
+            <HeatmapCanvas
+              shot={originalShot}
+              perception={showHeatmaps ? baselinePerception : null}
+              showHeatmap={showHeatmaps}
+              heatmapOpacity={opacity}
+              showScanpath={showHeatmaps}
+              className="h-full w-full rounded-none border-0"
+              imgAlt="Original landing page before changes"
+            />
+          </div>
+
+          {/* Vertical divider handle */}
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 z-10 w-0.5 bg-zinc-100 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+            style={{ left: `${splitPct}%` }}
+          >
+            <div className="absolute top-1/2 left-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-zinc-950 bg-zinc-100 text-zinc-950 shadow-lg">
+              <IconSliders size={14} />
+            </div>
+          </div>
+
+          <input
+            type="range"
+            min={2}
+            max={98}
+            step={0.5}
+            value={splitPct}
+            onChange={(e) => setSplitPct(Number(e.target.value))}
+            aria-label="Before and after comparison split slider"
+            className="absolute inset-0 z-20 h-full w-full cursor-ew-resize opacity-0"
+          />
         </div>
+      )}
 
-        <input
-          type="range"
-          min={2}
-          max={98}
-          step={0.5}
-          value={splitPct}
-          onChange={(e) => setSplitPct(Number(e.target.value))}
-          aria-label="Before and after comparison split slider"
-          className="absolute inset-0 z-20 h-full w-full cursor-ew-resize opacity-0"
-        />
-      </div>
-
-      <div className="mt-2.5 flex items-center justify-between px-1 text-xs text-zinc-500">
-        <span>Drag handle or use arrow keys to compare Original vs {variantId.toUpperCase()}</span>
-        {showHeatmap && <InfernoLegend />}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-zinc-500">
+        <span>
+          {showDiverging
+            ? 'Cool Cyan = distraction drained · Hot Amber = attention gained'
+            : `Drag handle or use arrow keys to compare Original vs ${variantLabel}`}
+        </span>
+        {showHeatmaps && <InfernoLegend />}
+        {showDiverging && flowResult && <DivergingFlowLegend netShiftMass={flowResult.netShiftMass} />}
       </div>
     </div>
   );
@@ -211,6 +376,7 @@ export function S6ReviewScreen({
   agent,
   variantPerceptions,
   savedReview,
+  sessionSeed,
   hideSubtitle = false,
   onRevealScores,
   onUpdateDisagreement,
@@ -220,14 +386,35 @@ export function S6ReviewScreen({
     () => agent.variants.filter((v) => v.status !== 'rejected'),
     [agent.variants],
   );
+  const shuffleSeed = useMemo(
+    () =>
+      `${sessionSeed ?? 'session'}::${ctaElId}::${agent.variants.map((v) => v.id).join(',')}::${agent.baselineFairShare}`,
+    [sessionSeed, ctaElId, agent.variants, agent.baselineFairShare],
+  );
+  const shuffledVariants = useMemo(
+    () => shuffleDeterministically(reviewableVariants, shuffleSeed),
+    [reviewableVariants, shuffleSeed],
+  );
+  const blindLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    shuffledVariants.forEach((v, idx) => map.set(v.id, optionLetter(idx)));
+    return map;
+  }, [shuffledVariants]);
+
   const elById = useMemo(() => new Map(elements.map((e) => [e.id, e])), [elements]);
   const hypById = useMemo(() => new Map(agent.hypotheses.map((h) => [h.id, h])), [agent.hypotheses]);
 
   const isRevealed = Boolean(savedReview?.scoresRevealedAt);
 
+  const labelFor = (id: string, revealed = isRevealed): string => {
+    if (id === 'original') return 'Original';
+    const blind = blindLabelById.get(id) ?? 'Option';
+    return revealed ? `${blind} = ${id.toUpperCase()}` : blind;
+  };
+
   const defaultRanking = useMemo(
-    () => [...reviewableVariants.map((v) => v.id), 'original'],
-    [reviewableVariants],
+    () => [...shuffledVariants.map((v) => v.id), 'original'],
+    [shuffledVariants],
   );
 
   const [ranking, setRanking] = useState<string[]>(
@@ -241,7 +428,7 @@ export function S6ReviewScreen({
   const [drafts, setDrafts] = useState<Record<string, DraftDecision>>(() => {
     const init: Record<string, DraftDecision> = {};
     const seenCounts = new Map<string, number>();
-    for (const v of reviewableVariants) {
+    for (const v of shuffledVariants) {
       v.ops.forEach((op, idx) => {
         const pairKey = `${v.id}::${op.opId}`;
         const occ = seenCounts.get(pairKey) ?? 0;
@@ -322,7 +509,7 @@ export function S6ReviewScreen({
     }));
   }
 
-  const allOpEntries = reviewableVariants.flatMap((v) =>
+  const allOpEntries = shuffledVariants.flatMap((v) =>
     v.ops.map((op, idx) => ({ variant: v, op, idx, key: opKey(v.id, op.opId, idx) })),
   );
 
@@ -415,7 +602,7 @@ export function S6ReviewScreen({
   const activeCompareVariant: Variant | undefined = agent.variants.find((v) => v.id === compareId);
   const activeScore = agent.scores.find((s) => s.variantId === compareId);
   const lockedRankingLabel = (savedReview?.ranking ?? ranking)
-    .map((id) => (id === 'original' ? 'Original' : id.toUpperCase()))
+    .map((id) => labelFor(id, true))
     .join(', ');
   const keptDecisionCount = (savedReview?.decisions ?? []).filter((d) => d.keep).length;
   const killedDecisionCount = (savedReview?.decisions ?? []).filter((d) => !d.keep).length;
@@ -424,10 +611,10 @@ export function S6ReviewScreen({
   const hasVariants = reviewableVariants.length > 0;
 
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
+    <div className="mx-auto w-full max-w-[1440px] min-w-0 overflow-x-hidden px-4 py-6 lg:px-6">
       {/* Header (max one small neutral pill) */}
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
-        <div>
+      <div className="mb-5 flex min-w-0 flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex items-center gap-2">
             {isRevealed && savedReview?.scoresRevealedAt ? (
               <span
@@ -456,16 +643,19 @@ export function S6ReviewScreen({
                   ? 'Rank by brand fit and keep or kill each change — before seeing scores'
                   : 'Rank by brand fit and keep or kill each proposed patch'}
           </h1>
+          <p className="mt-1 text-xs text-zinc-300">
+            Anti-rubber-stamp gate: EYELINE requires your own short rationale per decision so AI never auto-approves changes.
+          </p>
           {!hideSubtitle && (
             <p className="mt-0.5 text-xs text-zinc-400">
               {isRevealed
                 ? hasScores
-                  ? 'Your blind ranking and reasons are locked into the Decision Record. Review the model deltas and resolve any disagreement below.'
+                  ? 'Your blind ranking and reasons are locked into the Decision Record. Review the unblinded model deltas and resolve any disagreement below.'
                   : 'Your decisions and reasons are sealed into the Decision Record. Continue to export your report and A/B plan.'
                 : !hasVariants
                   ? 'Review the recommendation below and seal your decision into the Decision Record.'
                   : hasScores
-                    ? 'Scores stay hidden until you rank the designs and record a real reason for every change you keep.'
+                    ? 'Variants are shuffled as Option A / B / C and scores stay hidden until you rank them and record your reasons.'
                     : 'Rank the proposed CSS patches and record a real reason for every change you keep.'}
             </p>
           )}
@@ -515,8 +705,8 @@ export function S6ReviewScreen({
                       Your pick differs from the model&apos;s. Keep yours?
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-zinc-300">
-                      You ranked <strong className="text-zinc-100">{userPick.toUpperCase()}</strong> #1 for brand and message fit, while the attention model scored{' '}
-                      <strong className="text-zinc-100">{topScoreId.toUpperCase()}</strong> highest. Both choices are valid — your decision and reasoning are logged in the Decision Record.
+                      You ranked <strong className="text-zinc-100">{labelFor(userPick, true)}</strong> #1 for brand and message fit, while the attention model scored{' '}
+                      <strong className="text-zinc-100">{labelFor(topScoreId, true)}</strong> highest. Both choices are valid — your decision and reasoning are logged in the Decision Record.
                     </p>
                   </div>
                 </div>
@@ -531,7 +721,7 @@ export function S6ReviewScreen({
                         : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
                     }`}
                   >
-                    Keep my pick ({userPick.toUpperCase()})
+                    Keep my pick ({labelFor(userPick, true)})
                   </button>
                   <button
                     type="button"
@@ -545,7 +735,7 @@ export function S6ReviewScreen({
                         : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
                     }`}
                   >
-                    Side with model ({topScoreId.toUpperCase()})
+                    Side with model ({labelFor(topScoreId, true)})
                   </button>
                 </div>
               </div>
@@ -553,7 +743,7 @@ export function S6ReviewScreen({
               {disagreeMode === 'keep_mine' && (
                 <div className="mt-3.5 max-w-2xl">
                   <label htmlFor="disagreement-reason" className="block text-xs font-medium text-zinc-200">
-                    Why are you keeping {userPick.toUpperCase()} over {topScoreId.toUpperCase()}? (logged in Decision Record)
+                    Why are you keeping {labelFor(userPick, true)} over {labelFor(topScoreId, true)}? (logged in Decision Record)
                   </label>
                   <input
                     id="disagreement-reason"
@@ -588,10 +778,10 @@ export function S6ReviewScreen({
 
           {/* Before/After Slider + Right Stats Panel */}
           {agent.scores.length > 0 && activeCompareVariant?.shot && activeScore ? (
-            <div className="grid gap-6 lg:grid-cols-12">
-              <div className="space-y-3 lg:col-span-8">
-                {/* Variant switcher tabs */}
-                <div className="flex flex-wrap items-center gap-2">
+            <div className="grid min-w-0 gap-6 lg:grid-cols-12">
+              <div className="min-w-0 max-w-full space-y-3 lg:col-span-8">
+                {/* Variant switcher tabs (unblinded cleanly: Option B = V1 · Top score) */}
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <span className="text-xs text-zinc-400">Inspecting variant:</span>
                   {agent.scores.map((sc) => {
                     const st = ctaStatsOf(agent, sc.variantId);
@@ -604,13 +794,13 @@ export function S6ReviewScreen({
                         key={sc.variantId}
                         type="button"
                         onClick={() => setCompareId(sc.variantId)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                        className={`inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                           compareId === sc.variantId
                             ? 'border-amber-500 bg-amber-500/15 text-zinc-100'
                             : 'border-zinc-800 bg-[#131316] text-zinc-300 hover:border-zinc-600'
                         }`}
                       >
-                        <span className="font-semibold">{sc.variantId.toUpperCase()}</span>
+                        <span className="font-semibold">{labelFor(sc.variantId, true)}</span>
                         <span className="text-zinc-600">·</span>
                         <span
                           className={`font-mono ${
@@ -641,27 +831,27 @@ export function S6ReviewScreen({
                 <BeforeAfterSlider
                   originalShot={originalShot}
                   variantShot={activeCompareVariant.shot}
-                  variantId={activeCompareVariant.id}
+                  variantLabel={labelFor(activeCompareVariant.id, true)}
                   ctaBbox={elById.get(ctaElId)?.bbox}
                   baselinePerception={baselinePerception}
                   variantPerception={variantPerceptions[activeCompareVariant.id]}
                 />
               </div>
 
-              {/* Right Stats Panel (inner rows: bg shift, no second border) */}
-              <aside className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-5 lg:col-span-4">
-                <div>
+              {/* Right Stats Panel */}
+              <aside className="flex min-w-0 max-w-full flex-col justify-between rounded-xl border border-zinc-800 bg-[#131316] p-4 sm:p-5 lg:col-span-4">
+                <div className="min-w-0">
                   {(() => {
                     const activeSt = ctaStatsOf(agent, activeScore.variantId);
                     return (
                       <>
-                        <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+                          <div className="min-w-0">
                             <h2 className="text-xs font-medium text-zinc-200">
-                              Predicted shift · {activeCompareVariant.id.toUpperCase()}
+                              Predicted shift · {labelFor(activeCompareVariant.id, true)}
                             </h2>
                             <p className="mt-0.5 text-xs text-zinc-500">
-                              Original → {activeCompareVariant.id.toUpperCase()} (1 s desktop)
+                              Original → {labelFor(activeCompareVariant.id, true)} (1 s desktop)
                             </p>
                           </div>
                           {activeSt && (
@@ -875,7 +1065,7 @@ export function S6ReviewScreen({
         </div>
 
         <div
-          className={`grid gap-4 ${
+          className={`grid min-w-0 grid-cols-1 gap-4 ${
             ranking.length <= 2
               ? 'md:grid-cols-2'
               : ranking.length === 3
@@ -888,6 +1078,8 @@ export function S6ReviewScreen({
             const variant = reviewableVariants.find((v) => v.id === itemId);
             const shot = isOriginal ? originalShot : variant?.shot;
             const sc = isRevealed ? agent.scores.find((s) => s.variantId === itemId) : undefined;
+            const displayName = labelFor(itemId, isRevealed);
+            const isTopAfterReveal = isRevealed && itemId === topScoreId;
 
             return (
               <div
@@ -898,7 +1090,7 @@ export function S6ReviewScreen({
                 onDrop={() => handleDrop(itemId)}
                 onDragEnd={() => setDragId(null)}
                 data-testid={`rank-card-${itemId}`}
-                className={`flex flex-col overflow-hidden rounded-xl border transition-all ${
+                className={`flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border transition-all ${
                   dragId === itemId
                     ? 'border-amber-400 opacity-60'
                     : rankIdx === 0
@@ -907,11 +1099,11 @@ export function S6ReviewScreen({
                 } ${!isRevealed ? 'cursor-grab active:cursor-grabbing' : ''}`}
               >
                 {/* Rank header */}
-                <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    {!isRevealed && <IconGrip size={14} className="text-zinc-500" />}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {!isRevealed && <IconGrip size={14} className="shrink-0 text-zinc-500" />}
                     <span
-                      className={`rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                      className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
                         rankIdx === 0
                           ? 'bg-amber-500 text-zinc-950'
                           : 'bg-zinc-800 text-zinc-200'
@@ -919,18 +1111,23 @@ export function S6ReviewScreen({
                     >
                       #{rankIdx + 1}
                     </span>
-                    <span className="text-xs font-semibold text-zinc-100">
-                      {isOriginal ? 'Original' : itemId.toUpperCase()}
+                    <span className="truncate text-xs font-semibold text-zinc-100">
+                      {displayName}
                     </span>
+                    {isTopAfterReveal && (
+                      <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                        Top score
+                      </span>
+                    )}
                   </div>
 
                   {!isRevealed ? (
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
                         disabled={rankIdx === 0}
                         onClick={() => moveRank(itemId, -1)}
-                        aria-label={`Move ${itemId} higher in rank`}
+                        aria-label={`Move ${displayName} higher in rank`}
                         className="rounded-md bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30"
                       >
                         <IconArrowUp size={12} />
@@ -939,7 +1136,7 @@ export function S6ReviewScreen({
                         type="button"
                         disabled={rankIdx === ranking.length - 1}
                         onClick={() => moveRank(itemId, 1)}
-                        aria-label={`Move ${itemId} lower in rank`}
+                        aria-label={`Move ${displayName} lower in rank`}
                         className="rounded-md bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30"
                       >
                         <IconArrowDown size={12} />
@@ -952,7 +1149,7 @@ export function S6ReviewScreen({
                       const noCh = st ? st.noChange : dPp === 0;
                       return (
                         <span
-                          className={`text-xs font-semibold ${
+                          className={`shrink-0 text-xs font-semibold ${
                             noCh
                               ? 'font-normal text-zinc-400'
                               : dPp > 0
@@ -965,7 +1162,7 @@ export function S6ReviewScreen({
                       );
                     })()
                   ) : (
-                    <span className="text-xs text-zinc-500">
+                    <span className="shrink-0 text-xs text-zinc-500">
                       {isOriginal ? 'Baseline' : 'Unscored'}
                     </span>
                   )}
@@ -977,7 +1174,7 @@ export function S6ReviewScreen({
                     type="button"
                     onClick={() =>
                       setZoomImg({
-                        label: isOriginal ? 'Original page' : `Variant ${itemId.toUpperCase()}`,
+                        label: isOriginal ? 'Original page' : displayName,
                         src: shot.dataUrl,
                       })
                     }
@@ -985,7 +1182,7 @@ export function S6ReviewScreen({
                   >
                     <img
                       src={shot.dataUrl}
-                      alt={isOriginal ? 'Original screenshot' : `Variant ${itemId} screenshot`}
+                      alt={isOriginal ? 'Original screenshot' : `${displayName} screenshot`}
                       className="h-full w-full object-cover object-top"
                     />
                     <span className="absolute right-2 bottom-2 rounded-md bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100">
@@ -993,24 +1190,32 @@ export function S6ReviewScreen({
                     </span>
                   </button>
                 ) : (
-                  <div className="border-b border-zinc-800/80 bg-zinc-950 p-3">
+                  <div className="min-w-0 border-b border-zinc-800/80 bg-zinc-950 p-3">
                     <pre className="eyeline-scroll max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-300">
                       {variant?.css || 'Copy change only'}
                     </pre>
                   </div>
                 )}
 
-                <div className="p-3 text-xs text-zinc-400">
+                <div className="min-w-0 p-3 text-xs text-zinc-400">
                   {isOriginal ? (
                     <span>Current page without modifications.</span>
                   ) : (
-                    <ul className="space-y-1">
-                      {summarizeOpLabels((variant?.ops ?? []).map((o) => o.opId)).map((label, i) => (
-                        <li key={i} className="truncate text-zinc-300">
-                          • {label}
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <ul className="space-y-1">
+                        {summarizeOpLabels((variant?.ops ?? []).map((o) => o.opId)).map((label, i) => (
+                          <li key={i} className="truncate text-zinc-300">
+                            • {label}
+                          </li>
+                        ))}
+                      </ul>
+                      {variant && variant.ops.length > 0 && (
+                        <p className="mt-2 break-words border-t border-zinc-800/60 pt-2 text-[11px] leading-snug text-zinc-400">
+                          <span className="font-medium text-zinc-300">Known trade-off:</span>{' '}
+                          {OP_TRADEOFFS[variant.ops[0].opId]}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1021,9 +1226,12 @@ export function S6ReviewScreen({
       )}
 
       {/* ═══════════════ PER-CHANGE KEEP / KILL + INLINE RUBBER-STAMP GUARD ═══════════════ */}
-      <section aria-labelledby="decisions-heading" className="rounded-xl border border-zinc-800 bg-[#131316] p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
-          <div>
+      <section
+        aria-labelledby="decisions-heading"
+        className="min-w-0 max-w-full overflow-hidden rounded-xl border border-zinc-800 bg-[#131316] p-4 sm:p-5"
+      >
+        <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+          <div className="min-w-0">
             <h2 id="decisions-heading" className="text-sm font-semibold text-zinc-100">
               {hasVariants ? '2. Keep or kill each proposed change' : 'Confirm your decision'}
             </h2>
@@ -1034,13 +1242,13 @@ export function S6ReviewScreen({
             </p>
           </div>
           {!isRevealed && (
-            <div className="text-xs text-zinc-400">
+            <div className="shrink-0 text-xs text-zinc-400">
               <span className="font-mono">{allOpEntries.length - undecidedCount}/{allOpEntries.length}</span> decided
             </div>
           )}
         </div>
 
-        {reviewableVariants.length === 0 ? (
+        {shuffledVariants.length === 0 ? (
           <p className="text-xs text-zinc-400">
             {agent.outcome === 'healthy'
               ? 'No changes were recommended for this page. Lock your review below to export the Decision Record.'
@@ -1048,15 +1256,16 @@ export function S6ReviewScreen({
           </p>
         ) : (
           <div className="space-y-4">
-            {reviewableVariants.map((v) => {
+            {shuffledVariants.map((v) => {
               const hyp = hypById.get(agent.variantHypothesis[v.id] ?? '');
               const isCopy = hyp?.kind === 'copy';
+              const displayName = labelFor(v.id, isRevealed);
               return (
-                <div key={v.id} className="rounded-lg bg-[#18181d] p-4">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                <div key={v.id} className="min-w-0 overflow-hidden rounded-lg bg-[#18181d] p-3.5 sm:p-4">
+                  <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span className="text-xs font-semibold text-zinc-200">
-                        Variant {v.id.toUpperCase()}
+                        {displayName}
                       </span>
                       {isCopy && (
                         <span className="rounded bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-300">
@@ -1065,7 +1274,7 @@ export function S6ReviewScreen({
                       )}
                     </div>
                     {hyp && (
-                      <span className="max-w-xl truncate text-xs text-zinc-500">
+                      <span className="min-w-0 max-w-full break-words text-xs text-zinc-500 sm:max-w-xl sm:truncate">
                         {hyp.claim}
                       </span>
                     )}
@@ -1092,14 +1301,14 @@ export function S6ReviewScreen({
                         <div
                           key={key}
                           data-testid={`op-row-${testSuffix}`}
-                          className="rounded-lg bg-[#131316] p-3.5"
+                          className="min-w-0 rounded-lg bg-[#131316] p-3.5"
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
+                          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
                               <div className="text-xs font-semibold text-zinc-100">
                                 {OP_LABELS[op.opId]}
                               </div>
-                              <div className="mt-0.5 text-xs text-zinc-400">
+                              <div className="mt-0.5 break-words text-xs text-zinc-400">
                                 Target:{' '}
                                 <span className="text-zinc-300">
                                   {target ? formatRole(target.role) : op.targetElId}
@@ -1107,6 +1316,10 @@ export function S6ReviewScreen({
                                 {targetDetail ? ` — ${targetDetail}` : ''}
                                 {op.targetElId === ctaElId ? ' (Primary CTA)' : ''}
                               </div>
+                              <p className="mt-1 break-words text-[11px] text-zinc-400">
+                                <span className="font-medium text-zinc-300">Known trade-off:</span>{' '}
+                                {OP_TRADEOFFS[op.opId]}
+                              </p>
                             </div>
 
                             {/* Keep / Kill toggle */}
@@ -1194,7 +1407,7 @@ export function S6ReviewScreen({
             <div className="flex items-center gap-2">
               <IconAlert size={14} className="shrink-0 text-zinc-400" />
               <span>
-                You ranked <strong className="font-semibold text-zinc-100">{topRankedId.toUpperCase()}</strong> first but killed all its changes. Intended?
+                You ranked <strong className="font-semibold text-zinc-100">{labelFor(topRankedId, false)}</strong> first but killed all its changes. Intended?
               </span>
             </div>
             <div className="flex items-center gap-2">

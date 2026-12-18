@@ -39,10 +39,25 @@ export type S1GoalScreenProps = {
     dailyVisitors: number;
     title: string;
   } | null>;
-  onUploadFile: (file: File) => Promise<{ width: number; height: number; blocks: number } | null>;
+  onUploadFile: (file: File) => Promise<{ width: number; height: number; blocks: number; cropped?: boolean } | null>;
   onProceed: (payload: S1SubmitPayload) => void;
   busy?: boolean;
 };
+
+const LIVE_URL_CHIPS = [
+  {
+    id: 'brewly-live',
+    label: 'Try live: Brewly page (~12s)',
+    url: 'https://eyeline-five.vercel.app/demo-sites/brewly/index.html',
+    defaultAction: 'Start a coffee subscription',
+  },
+  {
+    id: 'example-live',
+    label: 'Try live: example.com',
+    url: 'https://example.com',
+    defaultAction: 'Click Learn more',
+  },
+] as const;
 
 const DEMO_META: Record<
   DemoSlug,
@@ -65,11 +80,63 @@ const DEMO_META: Record<
   },
 };
 
-function normalizeUrlInput(raw: string): string {
+function validateAndNormalizeUrl(
+  raw: string,
+): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  if (!trimmed) {
+    return { ok: false, error: 'Enter a public landing page URL, or choose a demo below.' };
+  }
+  if (/\s/.test(trimmed)) {
+    return { ok: false, error: 'URLs cannot contain spaces.' };
+  }
+  const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+  if (schemeMatch && schemeMatch[1].toLowerCase() !== 'http' && schemeMatch[1].toLowerCase() !== 'https') {
+    return { ok: false, error: 'Use an http:// or https:// URL.' };
+  }
+  const hasScheme = Boolean(schemeMatch);
+  const candidate = hasScheme ? trimmed : `https://${trimmed}`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return { ok: false, error: 'That does not look like a valid public URL.' };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: 'Use an http:// or https:// URL.' };
+  }
+
+  const rawHost = parsed.hostname.toLowerCase();
+  const host = rawHost.replace(/^\[|\]$/g, '');
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '127.0.0.1' ||
+    /^127\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    return {
+      ok: false,
+      error: 'Local, loopback, and cloud-metadata addresses (localhost, 127.0.0.1, 169.254.*, [::1]) are blocked for security.',
+    };
+  }
+
+  if (!host.includes('.') || host.startsWith('.') || host.endsWith('.')) {
+    return {
+      ok: false,
+      error: 'Enter a full public domain with a dot (for example, stripe.com or https://yourproduct.com).',
+    };
+  }
+
+  return { ok: true, url: parsed.href };
 }
 
 export function S1GoalScreen({
@@ -88,7 +155,13 @@ export function S1GoalScreen({
   const [urlInput, setUrlInput] = useState(initialGoal?.url ?? '');
   const [selectedSource, setSelectedSource] = useState<RunSource | null>(initialGoal?.source ?? null);
   const [selectedDemo, setSelectedDemo] = useState<DemoSlug | null>(initialDemoSlug);
-  const [uploadedInfo, setUploadedInfo] = useState<{ name: string; width: number; height: number; blocks: number } | null>(null);
+  const [uploadedInfo, setUploadedInfo] = useState<{
+    name: string;
+    width: number;
+    height: number;
+    blocks: number;
+    cropped?: boolean;
+  } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState<DemoSlug | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -107,25 +180,36 @@ export function S1GoalScreen({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const goalFormRef = useRef<HTMLFormElement | null>(null);
 
-  // Support Ctrl+V / Cmd+V screenshot paste anywhere on S1
+  // Support Cmd+V (macOS) & Ctrl+V (Windows/Linux) screenshot paste anywhere on S1
+  const pasteHandlerRef = useRef<(file: File) => void>(() => {});
+  pasteHandlerRef.current = (file: File) => {
+    void handleFilePicked(file);
+  };
+
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) {
-            e.preventDefault();
-            handleFilePicked(file);
-            break;
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              pasteHandlerRef.current(file);
+              return;
+            }
           }
         }
+      }
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0 && files[0].type.startsWith('image/')) {
+        e.preventDefault();
+        pasteHandlerRef.current(files[0]);
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  });
+  }, []);
 
   async function handleFilePicked(file: File) {
     setUploadError(null);
@@ -146,30 +230,25 @@ export function S1GoalScreen({
     setTimeout(() => goalFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
   }
 
-  function handleUrlAnalyze(e: React.FormEvent) {
-    e.preventDefault();
+  function selectValidatedUrl(rawUrl: string, defaultAction?: string) {
     setUrlError(null);
     onDismissError();
-    const norm = normalizeUrlInput(urlInput);
-    if (!norm) {
-      setUrlError('Enter a public landing page URL, or choose a demo below.');
+    const checked = validateAndNormalizeUrl(rawUrl);
+    if (!checked.ok) {
+      setUrlError(checked.error);
       return;
     }
-    try {
-      const u = new URL(norm);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') {
-        setUrlError('Use an http:// or https:// URL.');
-        return;
-      }
-    } catch {
-      setUrlError('That does not look like a valid URL.');
-      return;
-    }
-    setUrlInput(norm);
+    setUrlInput(checked.url);
     setSelectedSource('url');
     setSelectedDemo(null);
     setUploadedInfo(null);
+    if (defaultAction && !action.trim()) setAction(defaultAction);
     setTimeout(() => goalFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
+  }
+
+  function handleUrlAnalyze(e: React.FormEvent) {
+    e.preventDefault();
+    selectValidatedUrl(urlInput);
   }
 
   async function handleDemoClick(slug: DemoSlug) {
@@ -197,11 +276,20 @@ export function S1GoalScreen({
   function handleGoalSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedSource || !action.trim()) return;
+    let normalizedUrl: string | undefined;
+    if (selectedSource === 'url') {
+      const checked = validateAndNormalizeUrl(urlInput);
+      if (!checked.ok) {
+        setUrlError(checked.error);
+        return;
+      }
+      normalizedUrl = checked.url;
+    }
     const baseNum = parseFloat(baselinePct);
     const dailyNum = parseInt(dailyVisitors, 10);
     onProceed({
       source: selectedSource,
-      url: selectedSource === 'url' ? normalizeUrlInput(urlInput) : undefined,
+      url: normalizedUrl,
       demoSlug: selectedSource === 'demo' ? selectedDemo ?? undefined : undefined,
       action: action.trim(),
       audience,
@@ -211,7 +299,7 @@ export function S1GoalScreen({
   }
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-8 lg:px-6 lg:py-10">
+    <div className="mx-auto w-full max-w-5xl min-w-0 overflow-x-hidden px-4 py-8 lg:px-6 lg:py-10">
       {/* Background model download status strip */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-[#131316] px-4 py-2.5 text-xs">
         <div className="flex items-center gap-2.5">
@@ -307,15 +395,15 @@ export function S1GoalScreen({
         </div>
       )}
 
-      {/* Hero Header: no Human Gate 0 pill on hero; primary button runs 2-minute Brewly demo */}
+      {/* Hero Header: single dominant amber CTA until Goal Contract opens */}
       <div className="mb-8 flex flex-wrap items-end justify-between gap-6">
-        <div className="max-w-2xl">
+        <div className="min-w-0 max-w-2xl">
           <h1 className="text-2xl font-semibold tracking-tight text-zinc-100 sm:text-3xl">
             See your landing page through a stranger&apos;s eyes.
           </h1>
           {!hideSubtitle && (
             <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-              Predict first-glance visual attention in your browser, test guarded CSS changes on your live page, and decide what ships — before you pay for traffic.
+              Trained on real human eye-tracking (MSI-Net/UEyes), EYELINE predicts pixel-level first-glance fixations in your browser — unlike general vision LLMs that guess hotspots from prose.
             </p>
           )}
         </div>
@@ -324,7 +412,11 @@ export function S1GoalScreen({
           data-testid="hero-brewly-demo-btn"
           disabled={demoLoading !== null}
           onClick={() => handleDemoClick('brewly')}
-          className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-50"
+          className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 ${
+            selectedSource
+              ? 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800'
+              : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+          }`}
         >
           {demoLoading === 'brewly' ? (
             <IconSpinner size={15} />
@@ -339,15 +431,15 @@ export function S1GoalScreen({
         {/* Card A: Analyze URL */}
         <form
           onSubmit={handleUrlAnalyze}
-          className={`flex flex-col justify-between rounded-xl border p-5 transition-colors ${
+          className={`flex min-w-0 flex-col justify-between rounded-xl border p-5 transition-colors ${
             selectedSource === 'url'
               ? 'border-amber-500/60 bg-[#151519]'
               : 'border-zinc-800 bg-[#131316] hover:border-zinc-700'
           }`}
         >
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <IconGlobe size={16} className="text-zinc-400" />
+              <IconGlobe size={16} className="shrink-0 text-zinc-400" />
               <span>Analyze a live URL</span>
             </div>
             <p className="mt-1 text-xs text-zinc-400">
@@ -366,7 +458,7 @@ export function S1GoalScreen({
                   setUrlInput(e.target.value);
                   if (urlError) setUrlError(null);
                 }}
-                placeholder="https://yourproduct.com"
+                placeholder="stripe.com or https://yourproduct.com"
                 className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
               />
               <button
@@ -376,7 +468,25 @@ export function S1GoalScreen({
                 Analyze
               </button>
             </div>
-            {urlError && <p className="mt-2 text-xs text-rose-400">{urlError}</p>}
+            {/* 1-click Live URL chips */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="live-url-chips">
+              {LIVE_URL_CHIPS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  data-testid={`live-chip-${chip.id}`}
+                  onClick={() => selectValidatedUrl(chip.url, chip.defaultAction)}
+                  className="rounded-md border border-zinc-800 bg-[#1a1a1f] px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+            {urlError && (
+              <p role="alert" data-testid="url-inline-error" className="mt-2 text-xs text-rose-400">
+                {urlError}
+              </p>
+            )}
           </div>
           <p className="mt-4 text-xs text-zinc-500">
             No login, no API key. Protected by SSRF &amp; egress guards.
@@ -396,7 +506,7 @@ export function S1GoalScreen({
             const f = e.dataTransfer.files?.[0];
             if (f) handleFilePicked(f);
           }}
-          className={`flex flex-col justify-between rounded-xl border border-dashed p-5 transition-colors ${
+          className={`flex min-w-0 flex-col justify-between rounded-xl border border-dashed p-5 transition-colors ${
             dragOver
               ? 'border-amber-400 bg-amber-500/10'
               : selectedSource === 'upload'
@@ -404,19 +514,23 @@ export function S1GoalScreen({
                 : 'border-zinc-700 bg-[#131316] hover:border-zinc-500'
           }`}
         >
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <IconUpload size={16} className="text-zinc-400" />
+              <IconUpload size={16} className="shrink-0 text-zinc-400" />
               <span>Upload a screenshot or design</span>
             </div>
-            <p className="mt-1 text-xs text-zinc-400">
+            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
               Drop a Figma export or landing-page capture, browse files, or press{' '}
+              <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                Cmd+V
+              </kbd>{' '}
+              /{' '}
               <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
                 Ctrl+V
               </kbd>{' '}
-              to paste. Never leaves your browser.
+              to paste.
             </p>
-            <div className="mt-4 flex items-center gap-3">
+            <div className="mt-4 flex flex-wrap items-center gap-3">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -436,18 +550,19 @@ export function S1GoalScreen({
                 {uploadedInfo ? 'Replace screenshot' : 'Choose image file'}
               </button>
               {uploadedInfo && (
-                <span className="truncate text-xs text-emerald-400">
+                <span className="min-w-0 truncate text-xs text-emerald-400">
                   {uploadedInfo.name}{' '}
                   <span className="font-mono">
-                    ({uploadedInfo.width}×{uploadedInfo.height})
+                    ({uploadedInfo.width}×{uploadedInfo.height}
+                    {uploadedInfo.cropped ? ' · 16:10 hero crop' : ''})
                   </span>
                 </span>
               )}
             </div>
             {uploadError && <p className="mt-2 text-xs text-rose-400">{uploadError}</p>}
           </div>
-          <p className="mt-4 text-xs text-zinc-500">
-            PNG, JPG, or WebP · local block detection + CSS patch output.
+          <p className="mt-4 text-xs leading-relaxed text-zinc-500">
+            Image stays in your browser (local ONNX). Only anonymized layout metrics go to Groq, or switch to 0-call Offline rules.
           </p>
         </div>
       </div>
@@ -470,7 +585,7 @@ export function S1GoalScreen({
                 Commit to one visitor outcome before inspecting attention maps or agent proposals.
               </p>
             </div>
-            <span className="rounded-lg bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
+            <span className="max-w-full truncate rounded-lg bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
               {selectedSource === 'demo' && selectedDemo
                 ? `Demo: ${selectedDemo}`
                 : selectedSource === 'upload'

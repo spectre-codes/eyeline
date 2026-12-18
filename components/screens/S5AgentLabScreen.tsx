@@ -13,6 +13,7 @@ import {
   type VariantWithChecks,
 } from '@/lib/contracts';
 import { formatSharePct } from '@/lib/engine/ctaStats';
+import { getVerificationSummary, OP_TRADEOFFS } from '@/lib/engine/insights';
 import {
   formatBlockDetail,
   formatFairShare,
@@ -55,6 +56,7 @@ export type S5AgentLabScreenProps = {
   reviewLocked?: boolean;
   onSwitchRecordedSet?: (mode: 'llm' | 'offline') => void;
   onSkipDemoReplay?: () => void;
+  onOpenRedTeam?: () => void;
   onContinueToReview: () => void;
 };
 
@@ -142,6 +144,7 @@ export function S5AgentLabScreen({
   reviewLocked = false,
   onSwitchRecordedSet,
   onSkipDemoReplay,
+  onOpenRedTeam,
   onContinueToReview,
 }: S5AgentLabScreenProps) {
   const [zoomVariant, setZoomVariant] = useState<VariantWithChecks | null>(null);
@@ -199,8 +202,12 @@ export function S5AgentLabScreen({
         ? 'All variants passed guardrails'
         : '';
 
+  const verificationSummary = effectiveAgent
+    ? getVerificationSummary(effectiveAgent)
+    : null;
+
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-6">
+    <div className="mx-auto w-full max-w-[1440px] min-w-0 overflow-x-hidden px-4 py-6 lg:px-6">
       {/* Header (max one small neutral status pill + optional recordedSets toggle) */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -283,6 +290,17 @@ export function S5AgentLabScreen({
             </div>
           )}
 
+          {onOpenRedTeam && (
+            <button
+              type="button"
+              data-testid="s5-redteam-btn"
+              onClick={onOpenRedTeam}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
+            >
+              <IconShield size={13} className="text-zinc-300" />
+              <span>Break EYELINE</span>
+            </button>
+          )}
           {running && isDemo && onSkipDemoReplay && (
             <button
               type="button"
@@ -590,7 +608,46 @@ export function S5AgentLabScreen({
 
           {/* Bottom: Variant Tiles (scores strictly hidden!) */}
           {(!isHealthy || variants.length > 0) && (
-            <section aria-labelledby="variants-heading">
+            <section aria-labelledby="variants-heading" className="min-w-0">
+              {/* Sleek single-row monochrome Verification Proof Strip */}
+              {verificationSummary && (
+                <div
+                  data-testid="verification-proof-strip"
+                  className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-zinc-800 bg-[#131316] px-4 py-2.5 text-xs text-zinc-300"
+                >
+                  <IconShield size={13} className="shrink-0 text-zinc-400" />
+                  <span>
+                    Claims audited:{' '}
+                    <span className="font-mono font-medium text-zinc-100">
+                      {verificationSummary.claimsChecked}
+                    </span>
+                  </span>
+                  <span className="text-zinc-700">·</span>
+                  <span>
+                    Auto-corrected:{' '}
+                    <span className="font-mono font-medium text-zinc-100">
+                      {verificationSummary.claimsCorrected}
+                    </span>
+                  </span>
+                  <span className="text-zinc-700">·</span>
+                  <span>
+                    Guardrails:{' '}
+                    <span className="font-mono font-medium text-zinc-100">
+                      {verificationSummary.guardrailsChecked}
+                    </span>{' '}
+                    checked (
+                    <span className="font-mono font-medium text-zinc-100">
+                      {verificationSummary.guardrailsBlocked}
+                    </span>{' '}
+                    blocked)
+                  </span>
+                  <span className="text-zinc-700">·</span>
+                  <span>
+                    Cost: <span className="font-mono font-medium text-zinc-100">€0.00</span>
+                  </span>
+                </div>
+              )}
+
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <h2 id="variants-heading" className="text-xs font-medium text-zinc-400">
@@ -763,6 +820,19 @@ export function S5AgentLabScreen({
                                 </div>
                               )}
                             </div>
+                          </div>
+                        )}
+
+                        {/* Deterministic Known trade-off strip (0 tokens; live, upload & demo) */}
+                        {v.ops.length > 0 && (
+                          <div
+                            data-testid={`variant-tradeoff-${v.id}`}
+                            className="border-t border-zinc-800/60 bg-[#111115] px-3.5 py-2 text-[11px] leading-relaxed text-zinc-400"
+                          >
+                            <span className="font-medium text-zinc-300">Known trade-off:</span>{' '}
+                            {[...new Set(v.ops.map((o) => o.opId))]
+                              .map((opId) => OP_TRADEOFFS[opId])
+                              .join(' ')}
                           </div>
                         )}
 

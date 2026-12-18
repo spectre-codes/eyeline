@@ -1,9 +1,12 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import type { DecisionRecord, Perception, RunSession } from '@/lib/contracts';
+import { getVerificationSummary } from '@/lib/engine/insights';
+import { checkIntegrity, verifyRecord } from '@/lib/engine/record';
 import { sampleSize } from '@/lib/engine/stats';
+import { generatePreviewSnippet } from '@/lib/export/bookmarklet';
+import { generatePlaywrightSpec } from '@/lib/export/playwrightSpec';
 import { buildExport } from '@/lib/run/session';
-import { checkIntegrity } from '@/lib/engine/record';
 import { formatCtaComparison } from '../format';
 import { formatRole } from '../HeatmapCanvas';
 import { formatTimeWithSeconds } from '../TopBar';
@@ -16,6 +19,7 @@ import {
   IconRefresh,
   IconShield,
   IconSpinner,
+  IconTerminal,
 } from '../Icons';
 
 export type S7ExportScreenProps = {
@@ -56,7 +60,10 @@ export function S7ExportScreen({
   const [dailyVisitors, setDailyVisitors] = useState(session.goal?.dailyVisitors ?? 500);
   const [artifact, setArtifact] = useState<ExportArtifact | null>(null);
   const [copiedCss, setCopiedCss] = useState(false);
-  const [previewTab, setPreviewTab] = useState<'none' | 'md' | 'json'>('none');
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
+  const [verifyState, setVerifyState] = useState<'idle' | 'verifying' | 'ok' | 'fail'>('idle');
+  const [previewTab, setPreviewTab] = useState<'none' | 'md' | 'json' | 'playwright'>('none');
 
   const abPlan: DecisionRecord['abPlan'] = useMemo(() => {
     const safeBase = Math.min(0.95, Math.max(0.001, (Number.isFinite(baselinePct) ? baselinePct : 3) / 100));
@@ -103,12 +110,14 @@ export function S7ExportScreen({
         setArtifact({
           css: out.css,
           textChanges: out.textChanges,
+          record: out.record,
           recordJson: out.recordJson,
           markdown: out.markdown,
           shortHash: out.shortHash,
           fullHash: out.record.sha256 ?? '',
           integrityOk: checkIntegrity(out.record),
         });
+        setVerifyState('idle');
       }
     }
     generate();
@@ -171,6 +180,7 @@ export function S7ExportScreen({
     [session.review?.decisions],
   );
   const keptCount = keptDecisions.length;
+  const killedCount = (session.review?.decisions ?? []).filter((d) => !d.keep).length;
   const keptVariantIds = useMemo(
     () => [...new Set(keptDecisions.map((d) => d.variantId))],
     [keptDecisions],
@@ -181,6 +191,43 @@ export function S7ExportScreen({
       (session.agent?.ctaStats ?? []).filter((st) => keptVariantIds.includes(st.variantId)),
     [session.agent?.ctaStats, keptVariantIds],
   );
+  const verificationSummary = useMemo(
+    () => (session.agent ? getVerificationSummary(session.agent) : null),
+    [session.agent],
+  );
+
+  const ctaEl = session.goal?.ctaElId ? elById.get(session.goal.ctaElId) : undefined;
+  const playwrightExport = useMemo(() => {
+    if (!artifact) return null;
+    return generatePlaywrightSpec({
+      url: session.goal?.url ?? 'https://example.com',
+      goal: session.goal?.action ?? 'Primary conversion action',
+      ctaSelector: ctaEl?.selector ?? '[data-eyeline-cta]',
+      ctaLabel: ctaEl?.text ?? 'Primary CTA',
+      cssPatch: artifact.css,
+      decisionHash: artifact.fullHash || artifact.shortHash,
+    });
+  }, [artifact, session.goal?.url, session.goal?.action, ctaEl?.selector, ctaEl?.text]);
+
+  const previewSnippet = useMemo(() => {
+    if (!artifact) return null;
+    return generatePreviewSnippet(artifact.css, ctaEl?.text);
+  }, [artifact, ctaEl?.text]);
+
+  const betHits = session.bet?.result?.hits.filter(Boolean).length ?? 0;
+  const betGapPx = session.bet?.result?.gapPx ?? 0;
+
+  async function handleVerifyIntegrity() {
+    if (!artifact) return;
+    setVerifyState('verifying');
+    try {
+      const hashOk = await verifyRecord(artifact.record);
+      const tsOk = checkIntegrity(artifact.record);
+      setVerifyState(hashOk && tsOk ? 'ok' : 'fail');
+    } catch {
+      setVerifyState('fail');
+    }
+  }
 
   async function handleCopyCss() {
     if (!artifact) return;
@@ -193,13 +240,23 @@ export function S7ExportScreen({
     }
   }
 
+  async function handleCopyText(text: string, setter: (v: boolean) => void) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setter(true);
+      setTimeout(() => setter(false), 1800);
+    } catch {
+      // Clipboard API fallback ignored cleanly
+    }
+  }
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-7 lg:px-6">
+    <div className="mx-auto w-full max-w-6xl min-w-0 overflow-x-hidden px-4 py-7 lg:px-6">
       {/* Honest framing banner (neutral card, single neutral pill) */}
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-zinc-800 bg-[#131316] px-5 py-4">
-        <div className="flex items-start gap-3">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-zinc-800 bg-[#131316] px-5 py-4">
+        <div className="flex min-w-0 items-start gap-3">
           <IconAlert size={18} className="mt-0.5 shrink-0 text-zinc-400" />
-          <div>
+          <div className="min-w-0">
             <span className="inline-block rounded-full bg-zinc-900 px-2.5 py-0.5 text-xs text-zinc-400">
               Human Gate 3 · Validate &amp; export
             </span>
@@ -224,10 +281,144 @@ export function S7ExportScreen({
         </button>
       </div>
 
+      {/* Top 4-Row Human vs. AI Accountability Receipt */}
+      <section
+        data-testid="accountability-receipt"
+        aria-label="Human vs AI Accountability Receipt"
+        className="mb-6 overflow-hidden rounded-xl border border-zinc-800 bg-[#131316]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#16161b] px-5 py-3">
+          <div className="flex items-center gap-2">
+            <IconShield size={14} className="text-zinc-300" />
+            <h2 className="text-xs font-semibold tracking-wide text-zinc-100">
+              Human vs. AI Accountability Receipt
+            </h2>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-400">
+            4 human gates · Cost: €0.00
+          </span>
+        </div>
+
+        <div className="divide-y divide-zinc-800/70 text-xs">
+          {/* Row 1: Gate 1 Blind Bet */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <span className="font-medium text-zinc-400">1. Gate 1 (Blind Bet)</span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-200">
+              <span>
+                Sealed{' '}
+                <span className="font-mono text-zinc-100">
+                  {formatTimeWithSeconds(session.bet?.lockedAt)}
+                </span>
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span className="font-mono text-zinc-100">{betHits}/3 hits</span>
+              <span className="text-zinc-700">·</span>
+              <span>
+                Mean gap <span className="font-mono text-zinc-100">{betGapPx} px</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Row 2: Deterministic Audit */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <span className="font-medium text-zinc-400">2. Deterministic Audit</span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-200">
+              <span>
+                Claims audited:{' '}
+                <span className="font-mono text-zinc-100">
+                  {verificationSummary?.claimsChecked ?? 0}
+                </span>
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span>
+                Auto-corrected:{' '}
+                <span className="font-mono text-zinc-100">
+                  {verificationSummary?.claimsCorrected ?? 0}
+                </span>
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span>
+                Dropped:{' '}
+                <span className="font-mono text-zinc-100">
+                  {verificationSummary?.claimsDropped ?? 0}
+                </span>
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span>
+                Guardrails:{' '}
+                <span className="font-mono text-zinc-100">
+                  {verificationSummary?.guardrailsChecked ?? 0}
+                </span>{' '}
+                checked (
+                <span className="font-mono text-zinc-100">
+                  {verificationSummary?.guardrailsBlocked ?? 0}
+                </span>{' '}
+                blocked)
+              </span>
+            </div>
+          </div>
+
+          {/* Row 3: Human Overrides */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <span className="font-medium text-zinc-400">3. Human Overrides</span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-200">
+              <span>
+                <span className="font-mono text-emerald-300">{keptCount}</span> kept ·{' '}
+                <span className="font-mono text-zinc-300">{killedCount}</span> killed
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span className={session.review?.disagreement ? 'text-amber-300' : 'text-zinc-300'}>
+                {session.review?.disagreement
+                  ? `Disagreement logged (kept ${session.review.disagreement.pick.toUpperCase()} over ${session.review.disagreement.topScore.toUpperCase()})`
+                  : 'No model disagreement override'}
+              </span>
+            </div>
+          </div>
+
+          {/* Row 4: Tamper-Evident Proof */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <span className="font-medium text-zinc-400">4. Tamper-Evident Proof</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-mono text-zinc-200" title={artifact?.fullHash}>
+                SHA-256 {artifact?.shortHash ?? '…'}
+              </span>
+              <span className="text-zinc-700">·</span>
+              <span className="font-mono text-emerald-400">€0.00</span>
+              <button
+                type="button"
+                data-testid="verify-integrity-btn"
+                disabled={!artifact || verifyState === 'verifying'}
+                onClick={handleVerifyIntegrity}
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
+                  verifyState === 'ok'
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : verifyState === 'fail'
+                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                }`}
+              >
+                {verifyState === 'verifying' ? (
+                  <IconSpinner size={12} />
+                ) : verifyState === 'ok' ? (
+                  <IconCheck size={12} />
+                ) : null}
+                <span>
+                  {verifyState === 'ok'
+                    ? 'Verified: SHA-256 & timestamps match ✓'
+                    : verifyState === 'fail'
+                      ? 'Integrity check failed'
+                      : 'Verify integrity ✓'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Main 2-column export workbench */}
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid min-w-0 gap-6 lg:grid-cols-12">
         {/* Left: A/B Validation Plan + Decision Record Downloads (5 cols) */}
-        <div className="space-y-6 lg:col-span-5">
+        <div className="min-w-0 max-w-full space-y-6 lg:col-span-5">
           {/* A/B Validation Plan Card */}
           <section className="rounded-xl border border-zinc-800 bg-[#131316] p-5" aria-labelledby="ab-plan-heading">
             <h2 id="ab-plan-heading" className="text-sm font-semibold text-zinc-100">
@@ -337,8 +528,13 @@ export function S7ExportScreen({
               </div>
             </div>
             {Number.isFinite(abPlan.days) && (
-              <p className="mt-3 text-xs leading-relaxed text-zinc-400">
-                At your traffic this test takes <span className="font-mono text-zinc-200">{abPlan.days}</span> days — that&apos;s why you check attention first.
+              <p className="mt-3 text-xs leading-relaxed text-zinc-300">
+                At your traffic, a blind A/B test takes{' '}
+                <span className="font-mono text-zinc-100">{abPlan.days}</span> days (
+                <span className="font-mono text-zinc-100">
+                  {abPlan.nPerArm.toLocaleString('en-US')}
+                </span>{' '}
+                visitors/arm) — EYELINE pre-screens attention in under 60 seconds.
               </p>
             )}
           </section>
@@ -418,10 +614,28 @@ export function S7ExportScreen({
                     <IconDownload size={14} />
                     <span>Download Report &amp; Record (MD)</span>
                   </button>
+
+                  {playwrightExport && (
+                    <button
+                      type="button"
+                      data-testid="download-playwright-spec"
+                      onClick={() =>
+                        triggerDownload(
+                          playwrightExport.filename,
+                          playwrightExport.content,
+                          'text/typescript',
+                        )
+                      }
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-zinc-800"
+                    >
+                      <IconDownload size={14} />
+                      <span>Download Playwright Test ({playwrightExport.filename})</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Inline preview switcher */}
-                <div className="mt-3 flex items-center gap-2 text-xs">
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
                   <button
                     type="button"
                     onClick={() => setPreviewTab((p) => (p === 'md' ? 'none' : 'md'))}
@@ -437,6 +651,19 @@ export function S7ExportScreen({
                   >
                     {previewTab === 'json' ? 'Hide JSON' : 'Preview JSON'}
                   </button>
+                  {playwrightExport && (
+                    <>
+                      <span className="text-zinc-700">·</span>
+                      <button
+                        type="button"
+                        data-testid="preview-playwright-btn"
+                        onClick={() => setPreviewTab((p) => (p === 'playwright' ? 'none' : 'playwright'))}
+                        className="text-zinc-400 underline decoration-zinc-700 underline-offset-4 hover:text-zinc-200"
+                      >
+                        {previewTab === 'playwright' ? 'Hide Playwright' : 'Preview Playwright'}
+                      </button>
+                    </>
+                  )}
                 </div>
               </>
             ) : (
@@ -449,7 +676,7 @@ export function S7ExportScreen({
         </div>
 
         {/* Right: eyeline.patch.css + Text changes list (7 cols) */}
-        <div className="space-y-6 lg:col-span-7">
+        <div className="min-w-0 max-w-full space-y-6 lg:col-span-7">
           {/* CSS Patch Code Block */}
           <section className="rounded-xl border border-zinc-800 bg-[#131316] p-5" aria-labelledby="css-patch-heading">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -565,12 +792,71 @@ export function S7ExportScreen({
             )}
           </section>
 
-          {/* Expandable Markdown / JSON Preview */}
+          {/* Live Site Preview Snippet / Bookmarklet */}
+          {previewSnippet && (
+            <section
+              data-testid="live-preview-snippet"
+              className="rounded-xl border border-zinc-800 bg-[#131316] p-5"
+              aria-labelledby="preview-snippet-heading"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <IconTerminal size={14} className="text-zinc-400" />
+                    <h2 id="preview-snippet-heading" className="text-sm font-semibold text-zinc-100">
+                      Live Site Preview Snippet &amp; Bookmarklet
+                    </h2>
+                  </div>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Paste into DevTools Console or drag the bookmarklet to mount a floating ON/OFF patch toggle on your live site.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="copy-console-snippet-btn"
+                    onClick={() => handleCopyText(previewSnippet.consoleSnippet, setCopiedSnippet)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800"
+                  >
+                    {copiedSnippet ? <IconCheck size={13} className="text-emerald-400" /> : <IconCopy size={13} />}
+                    <span>{copiedSnippet ? 'Copied snippet' : 'Copy console snippet'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="copy-bookmarklet-btn"
+                    onClick={() => handleCopyText(previewSnippet.bookmarkletHref, setCopiedBookmarklet)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800"
+                  >
+                    {copiedBookmarklet ? <IconCheck size={13} className="text-emerald-400" /> : <IconCopy size={13} />}
+                    <span>{copiedBookmarklet ? 'Copied URI' : 'Copy bookmarklet'}</span>
+                  </button>
+                  <a
+                    href={previewSnippet.bookmarkletHref}
+                    onClick={(e) => e.preventDefault()}
+                    draggable
+                    title="Drag this pill to your bookmarks bar to preview the CSS patch on your live site"
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                  >
+                    EYELINE Preview (drag)
+                  </a>
+                </div>
+              </div>
+              <pre className="eyeline-scroll mt-3 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[#1a1a1f] p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                {previewSnippet.consoleSnippet}
+              </pre>
+            </section>
+          )}
+
+          {/* Expandable Markdown / JSON / Playwright Preview */}
           {artifact && previewTab !== 'none' && (
             <section className="rounded-xl border border-zinc-800 bg-[#131316] p-5">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-xs font-medium text-zinc-300">
-                  {previewTab === 'md' ? 'Markdown report preview' : 'Canonical Decision Record JSON'}
+                  {previewTab === 'md'
+                    ? 'Markdown report preview'
+                    : previewTab === 'playwright'
+                      ? 'Playwright regression test (eyeline-regression.spec.ts)'
+                      : 'Canonical Decision Record JSON'}
                 </h3>
                 <button
                   type="button"
@@ -580,8 +866,15 @@ export function S7ExportScreen({
                   Close
                 </button>
               </div>
-              <pre className="eyeline-scroll max-h-80 overflow-auto rounded-lg bg-[#1a1a1f] p-3.5 font-mono text-[11px] leading-relaxed text-zinc-300">
-                {previewTab === 'md' ? artifact.markdown : artifact.recordJson}
+              <pre
+                data-testid="export-preview-code"
+                className="eyeline-scroll max-h-80 overflow-auto rounded-lg bg-[#1a1a1f] p-3.5 font-mono text-[11px] leading-relaxed text-zinc-300"
+              >
+                {previewTab === 'md'
+                  ? artifact.markdown
+                  : previewTab === 'playwright'
+                    ? (playwrightExport?.content ?? '')
+                    : artifact.recordJson}
               </pre>
             </section>
           )}

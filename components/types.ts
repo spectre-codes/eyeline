@@ -1,5 +1,6 @@
 import type {
   AgentStep,
+  DecisionRecord,
   DemoRun,
   DemoSlug,
   DurationS,
@@ -54,6 +55,7 @@ export type HudSummary = {
 export type ExportArtifact = {
   css: string;
   textChanges: { elId: string; from: string; to: string }[];
+  record: DecisionRecord;
   recordJson: string;
   markdown: string;
   shortHash: string;

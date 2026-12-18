@@ -12,6 +12,7 @@ export type TopBarProps = {
   hud: HudSummary;
   onNavigateStep: (step: StepIndex) => void;
   onOpenDisclosure: () => void;
+  onOpenRedTeam?: () => void;
   onResetHome: () => void;
 };
 
@@ -41,17 +42,14 @@ export function TopBar({
   hud,
   onNavigateStep,
   onOpenDisclosure,
+  onOpenRedTeam,
   onResetHome,
 }: TopBarProps) {
-  // Honest HUD mode label (relying directly on hudFromSteps().offline + offlineRounds):
-  // - Replay exists: "Recorded run · <recordedAt> · <mode>"
-  // - Live/unstarted: "no LLM call yet" (preserved from Claude Code)
-  // - Live Offline rules: "Offline rules · 0 tok" (or rate-limited)
-  // - Live Groq LLM: "Groq <model> · <calls> calls · <tokens> tok" (+ "· + offline rules" if mixed)
-  // - Live healthy early stop (0 LLM calls, 0 offline rounds): "No LLM needed · 0 tok"
+  // On S1 before any run starts, keep HUD strictly neutral ("no LLM call yet · €0.00").
+  const showReplay = currentStep > 0 && Boolean(hud.replay);
   const activeModeLabel = (() => {
     if (!hud.hasAgentActivity) {
-      if (hud.replay) {
+      if (showReplay && hud.replay) {
         return hud.replay.mode === 'llm' && hud.replay.models.length > 0
           ? `Groq ${hud.replay.models[0]}`
           : 'Offline rules';
@@ -70,23 +68,23 @@ export function TopBar({
   })();
 
   const isMixedLive = hud.hasAgentActivity && !hud.offline && hud.offlineRounds > 0 && hud.llmCalls > 0;
-  const callsShown = hud.hasAgentActivity ? hud.llmCalls : hud.replay ? hud.replay.llmCalls : 0;
+  const callsShown = hud.hasAgentActivity ? hud.llmCalls : showReplay && hud.replay ? hud.replay.llmCalls : 0;
   const tokensShown = hud.hasAgentActivity
     ? hud.tokens
-    : hud.replay
+    : showReplay && hud.replay
       ? hud.replay.promptTokens + hud.replay.completionTokens
       : 0;
   const showLlmCounts =
     (hud.hasAgentActivity && !hud.offline && hud.llmCalls > 0) ||
-    (!hud.hasAgentActivity && Boolean(hud.replay && hud.replay.mode === 'llm' && hud.replay.llmCalls > 0));
+    (!hud.hasAgentActivity && Boolean(showReplay && hud.replay && hud.replay.mode === 'llm' && hud.replay.llmCalls > 0));
 
-  const hudTooltip = hud.replay
+  const hudTooltip = showReplay && hud.replay
     ? `Recorded run · ${formatRecordedAt(hud.replay.recordedAt)} · ${activeModeLabel}${showLlmCounts ? ` · ${callsShown} call${callsShown === 1 ? '' : 's'} · ${tokensShown.toLocaleString()} tok` : ''} · Click for full AI Disclosure`
     : `${activeModeLabel}${showLlmCounts ? ` · ${callsShown} call${callsShown === 1 ? '' : 's'} · ${tokensShown.toLocaleString()} tok` : ''}${isMixedLive ? ' + offline rules' : ''} · Click for full AI Disclosure`;
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-[#0c0c0e]/95 backdrop-blur-sm">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 xl:flex-nowrap lg:px-6">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 sm:gap-x-3 sm:px-4 xl:flex-nowrap lg:px-6">
         {/* Left: Brand logo (neutral mark, calm wordmark) */}
         <div className="flex shrink-0 items-center gap-2.5">
           <button
@@ -175,25 +173,36 @@ export function TopBar({
           </ol>
         </nav>
 
-        {/* Right: Honest Frugality HUD (click → AI Disclosure modal) */}
-        <div className="order-2 flex shrink-0 items-center xl:order-3">
+        {/* Right: Break EYELINE trigger + Honest Frugality HUD (click → AI Disclosure modal) */}
+        <div className="order-2 flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2 xl:order-3">
+          {onOpenRedTeam && (
+            <button
+              type="button"
+              onClick={onOpenRedTeam}
+              data-testid="topbar-redteam-btn"
+              title="Run live deterministic red-team tests against EYELINE guardrails"
+              className="hidden items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100 sm:inline-flex"
+            >
+              <span>Break EYELINE</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenDisclosure}
             data-testid="frugality-hud"
             title={hudTooltip}
-            className="flex items-center gap-x-1.5 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+            className="flex max-w-[235px] items-center gap-x-1.5 truncate rounded-lg bg-zinc-900 px-2 py-1.5 text-left text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200 sm:max-w-none sm:px-2.5 sm:text-xs"
           >
             <IconShield size={13} className="shrink-0 text-zinc-400" />
-            {hud.replay ? (
+            {showReplay && hud.replay ? (
               <>
-                <span className="text-zinc-200">Recorded run</span>
+                <span className="shrink-0 text-zinc-200">Recorded run</span>
                 <span className="hidden text-zinc-700 sm:inline">·</span>
                 <span className="hidden font-mono text-zinc-400 sm:inline">
                   {formatRecordedAt(hud.replay.recordedAt)}
                 </span>
                 <span className="text-zinc-700">·</span>
-                <span className="max-w-[165px] truncate text-zinc-200" title={activeModeLabel}>
+                <span className="max-w-[110px] truncate text-zinc-200 sm:max-w-[165px]" title={activeModeLabel}>
                   {activeModeLabel}
                 </span>
                 {showLlmCounts && (
@@ -211,25 +220,23 @@ export function TopBar({
               </>
             ) : !hud.hasAgentActivity ? (
               <>
-                <span className="text-zinc-300">no LLM call yet</span>
-                <span className="hidden text-zinc-700 sm:inline">·</span>
-                <span className="hidden sm:inline">MSI-Net/UEyes</span>
+                <span className="truncate text-zinc-300">no LLM call yet</span>
                 <span className="text-zinc-700">·</span>
-                <span className="font-mono font-medium text-zinc-200">
+                <span className="shrink-0 font-mono font-medium text-zinc-200">
                   €{hud.costEur.toFixed(2)}
                 </span>
               </>
             ) : showLlmCounts ? (
               <>
-                <span className="max-w-[180px] truncate text-zinc-200" title={activeModeLabel}>
+                <span className="max-w-[120px] truncate text-zinc-200 sm:max-w-[180px]" title={activeModeLabel}>
                   {activeModeLabel}
                 </span>
                 <span className="text-zinc-700">·</span>
-                <span className="font-mono text-zinc-200">
+                <span className="shrink-0 font-mono text-zinc-200">
                   {callsShown} {callsShown === 1 ? 'call' : 'calls'}
                 </span>
-                <span className="text-zinc-700">·</span>
-                <span className="font-mono text-zinc-200">
+                <span className="hidden text-zinc-700 sm:inline">·</span>
+                <span className="hidden shrink-0 font-mono text-zinc-200 sm:inline">
                   {tokensShown.toLocaleString()} tok
                 </span>
                 {isMixedLive && (
@@ -238,7 +245,7 @@ export function TopBar({
               </>
             ) : (
               <>
-                <span className="text-zinc-200">{activeModeLabel}</span>
+                <span className="truncate text-zinc-200">{activeModeLabel}</span>
                 <span className="hidden text-zinc-700 sm:inline">·</span>
                 <span className="hidden font-mono text-zinc-400 sm:inline">0 tok</span>
               </>

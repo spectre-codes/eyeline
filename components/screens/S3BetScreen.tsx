@@ -25,6 +25,8 @@ export type S3BetScreenProps = {
   onGoToReveal: () => void;
 };
 
+const MIN_SPOT_DISTANCE_PX = 24;
+
 export function S3BetScreen({
   shot,
   elements,
@@ -38,6 +40,7 @@ export function S3BetScreen({
   onGoToReveal,
 }: S3BetScreenProps) {
   const [clicks, setClicks] = useState<Click[]>(lockedBet?.clicks ?? []);
+  const [distanceHint, setDistanceHint] = useState<string | null>(null);
   const [showWhy, setShowWhy] = useState(false);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -47,20 +50,34 @@ export function S3BetScreen({
   const r = Math.max(14, Math.round(19 * scaleUnit));
   const strokeW = Math.max(2, 2.6 * scaleUnit);
 
+  function addSpotIfDistinct(x: number, y: number) {
+    const tooClose = clicks.find(
+      (c) => Math.hypot(x - c.x, y - c.y) < MIN_SPOT_DISTANCE_PX,
+    );
+    if (tooClose) {
+      setDistanceHint(
+        `Too close to spot #${tooClose.order} — pick a distinct place at least ${MIN_SPOT_DISTANCE_PX} px away.`,
+      );
+      return;
+    }
+    setDistanceHint(null);
+    setClicks((prev) => [...prev, { x, y, order: prev.length + 1 }]);
+  }
+
   function handleCanvasClick(e: React.MouseEvent<HTMLDivElement>) {
     if (isLocked || computing || clicks.length >= 3) return;
     const rect = canvasBoxRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * shot.width);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * shot.height);
-    setClicks((prev) => [...prev, { x, y, order: prev.length + 1 }]);
+    addSpotIfDistinct(x, y);
   }
 
   function handleKeyboardPick(el: El) {
     if (isLocked || computing || clicks.length >= 3) return;
     const x = Math.round(el.bbox[0] + el.bbox[2] / 2);
     const y = Math.round(el.bbox[1] + el.bbox[3] / 2);
-    setClicks((prev) => [...prev, { x, y, order: prev.length + 1 }]);
+    addSpotIfDistinct(x, y);
   }
 
   const aboveFoldEls = elements
@@ -68,7 +85,7 @@ export function S3BetScreen({
     .slice(0, 8);
 
   return (
-    <div className="mx-auto max-w-[1280px] px-4 py-4 lg:px-6">
+    <div className="mx-auto w-full max-w-[1280px] min-w-0 overflow-x-hidden px-4 py-4 lg:px-6">
       {/* Header + single neutral pill */}
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -217,6 +234,17 @@ export function S3BetScreen({
           )}
         </div>
 
+        {/* Inline hint when user clicks within 24px of an existing spot */}
+        {!isLocked && distanceHint && (
+          <p
+            role="status"
+            data-testid="bet-distance-hint"
+            className="mx-auto mt-2.5 max-w-[820px] rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"
+          >
+            {distanceHint}
+          </p>
+        )}
+
         {/* Bottom Action Bar */}
         <div className="mx-auto mt-3 flex max-w-[820px] flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -253,7 +281,10 @@ export function S3BetScreen({
                 <button
                   type="button"
                   disabled={computing}
-                  onClick={() => setClicks((prev) => prev.slice(0, -1))}
+                  onClick={() => {
+                    setDistanceHint(null);
+                    setClicks((prev) => prev.slice(0, -1));
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
                 >
                   <IconUndo size={13} />
@@ -262,7 +293,10 @@ export function S3BetScreen({
                 <button
                   type="button"
                   disabled={computing}
-                  onClick={() => setClicks([])}
+                  onClick={() => {
+                    setDistanceHint(null);
+                    setClicks([]);
+                  }}
                   className="rounded-lg px-2 py-2 text-xs text-zinc-400 hover:text-zinc-200"
                 >
                   Clear
