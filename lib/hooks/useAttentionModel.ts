@@ -16,30 +16,49 @@ export type PerceiveResult = Perception & { ms:number; inferMs:number; modelVers
 
 type Pending = { resolve:(v:WorkerOut)=>void; reject:(e:Error)=>void };
 
-class AttentionClient {
-  private worker:Worker|null = null;
+export type WorkerLike = {
+  postMessage(msg:WorkerIn, transfer?:Transferable[]):void;
+  onmessage:((ev:MessageEvent<WorkerOut>)=>void)|null;
+  onerror:((ev:Event|ErrorEvent)=>void)|null;
+};
+
+export class AttentionClient {
+  private worker:WorkerLike|null = null;
+  private workerFactory:()=>WorkerLike;
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private listeners = new Set<()=>void>();
-  private loadPromise:Promise<void>|null = null;
+  private durationPromises = new Map<DurationS, Promise<void>>();
+  private loadedDurations = new Set<DurationS>();
+  private activeForeground = new Set<DurationS>();
+  private modelVersion:Partial<Record<DurationS, string>> = {};
+  private threads = 1;
   private progress = new Map<DurationS, { loaded:number; total:number; fromCache:boolean }>();
   state:ModelLoadState = { status: 'idle' };
+
+  constructor(workerFactory?:()=>WorkerLike) {
+    this.workerFactory = workerFactory ?? (() => new Worker(new URL('../engine/attention.worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike);
+  }
 
   subscribe = (fn:()=>void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
   getState = () => this.state;
   private set(s:ModelLoadState) { this.state = s; this.listeners.forEach((l) => l()); }
 
-  private ensureWorker(): Worker {
+  private ensureWorker(): WorkerLike {
     if (this.worker) return this.worker;
-    const w = new Worker(new URL('../engine/attention.worker.ts', import.meta.url), { type: 'module' });
+    const w = this.workerFactory();
     w.onmessage = (ev:MessageEvent<WorkerOut>) => this.onMessage(ev.data);
     w.onerror = (ev) => {
-      const msg = ev.message || 'attention worker crashed';
+      const msg = (ev as ErrorEvent)?.message || 'attention worker crashed';
       this.set({ status: 'error', code: 'WORKER_FAILED', message: msg });
       this.pending.forEach((p) => p.reject(new Error(msg)));
       this.pending.clear();
+      this.durationPromises.clear();
+      this.loadedDurations.clear();
+      this.activeForeground.clear();
+      this.progress.clear();
+      this.modelVersion = {};
       this.worker = null;
-      this.loadPromise = null;
     };
     this.worker = w;
     return w;
@@ -48,10 +67,20 @@ class AttentionClient {
   private onMessage(m:WorkerOut) {
     if (m.type === 'progress') {
       this.progress.set(m.durationS, { loaded: m.loaded, total: m.total, fromCache: m.fromCache });
+      // Once 1s is ready, background 3s prefetch must never regress state back to 'loading'.
+      if (this.state.status === 'ready') return;
+      const tracked = this.activeForeground.size > 0 ? Array.from(this.activeForeground) : [m.durationS];
       let loaded = 0, total = 0, fromCache = true;
-      this.progress.forEach((p) => { loaded += p.loaded; total += p.total; fromCache &&= p.fromCache; });
-      const expected = Object.values(MODEL_INFO.files).reduce((a, f) => a + (f?.bytes ?? 0), 0);
-      const tot = Math.max(total, expected);
+      for (const d of tracked) {
+        const p = this.progress.get(d);
+        if (p) {
+          loaded += p.loaded;
+          total += p.total;
+          fromCache &&= p.fromCache;
+        }
+      }
+      const expected = tracked.reduce((a, d) => a + (MODEL_INFO.files[d]?.bytes ?? 0), 0);
+      const tot = Math.max(total, expected, 1);
       this.set({ status: 'loading', durationS: m.durationS, fraction: Math.min(0.999, loaded / tot), loadedBytes: loaded, totalBytes: tot, fromCache });
       return;
     }
@@ -70,32 +99,79 @@ class AttentionClient {
     });
   }
 
-  /** Download (once, cached) and initialise the 1 s and 3 s models. Safe to call repeatedly. */
-  load(durations:DurationS[] = [1, 3]): Promise<void> {
-    if (this.state.status === 'ready' && durations.every((d) => (this.state as { durations:DurationS[] }).durations.includes(d))) return Promise.resolve();
-    if (this.loadPromise) return this.loadPromise;
-    this.set({ status: 'loading', durationS: durations[0], fraction: 0, loadedBytes: 0, fromCache: false });
-    const files:Record<string, { file:string; sha256:string; bytes:number }> = {};
-    for (const d of durations) { const f = MODEL_INFO.files[d]; if (f) files[String(d)] = f; }
+  private loadSingle(d:DurationS, background:boolean): Promise<void> {
+    if (this.loadedDurations.has(d)) return Promise.resolve();
+    const existing = this.durationPromises.get(d);
+    if (existing) return existing;
+
+    const f = MODEL_INFO.files[d];
+    if (!f) return Promise.reject(Object.assign(new Error(`Missing model manifest for ${d}s`), { code: 'MODEL_LOAD_FAILED' }));
+
+    if (!background && this.state.status !== 'ready') {
+      this.activeForeground.add(d);
+      if (this.state.status === 'idle' || this.state.status === 'error') {
+        this.set({ status: 'loading', durationS: d, fraction: 0, loadedBytes: 0, totalBytes: f.bytes, fromCache: false });
+      }
+    }
+
     const id = this.nextId++;
-    this.loadPromise = this.call({ type: 'load', id, durations, baseUrl: modelBaseUrl(), files, ortBase: new URL('/ort/', location.href).href })
-      .then((m) => {
-        if (m.type === 'ready') this.set({ status: 'ready', durations: Object.keys(m.modelVersion).map(Number) as DurationS[], modelVersion: m.modelVersion, threads: m.threads });
-      })
-      .catch((e:Error & { code?:string }) => {
-        this.set({ status: 'error', code: (e.code as 'MODEL_DOWNLOAD_FAILED') ?? 'MODEL_LOAD_FAILED', message: e.message });
-        this.loadPromise = null;
-        throw e;
-      });
-    return this.loadPromise;
+    const ortBase = typeof location !== 'undefined' ? new URL('/ort/', location.href).href : '/ort/';
+    const p = (async () => {
+      try {
+        const m = await this.call({ type: 'load', id, durations: [d], baseUrl: modelBaseUrl(), files: { [String(d)]: f }, ortBase });
+        if (m.type === 'ready') {
+          Object.assign(this.modelVersion, m.modelVersion);
+          for (const k of Object.keys(m.modelVersion)) this.loadedDurations.add(Number(k) as DurationS);
+          this.loadedDurations.add(d);
+          this.threads = m.threads;
+          this.activeForeground.delete(d);
+          const sorted = Array.from(this.loadedDurations).sort((a, b) => a - b) as DurationS[];
+          this.set({ status: 'ready', durations: sorted, modelVersion: { ...this.modelVersion }, threads: this.threads });
+        }
+      } catch (e) {
+        const err = e as Error & { code?:string };
+        this.activeForeground.delete(d);
+        this.durationPromises.delete(d);
+        if (!background && this.state.status !== 'ready') {
+          this.set({ status: 'error', code: (err.code as 'MODEL_DOWNLOAD_FAILED') ?? 'MODEL_LOAD_FAILED', message: err.message });
+        }
+        throw err;
+      }
+    })();
+    this.durationPromises.set(d, p);
+    return p;
+  }
+
+  /**
+   * Download (once, cached) and initialise attention model durations.
+   * Defaults to 1s-first (31.7 MB) so `state` becomes `ready` immediately, then automatically
+   * lazy-loads 3s in the background. Safe to call repeatedly.
+   */
+  async load(durations:DurationS[] = [1], opts:{ background?:boolean; prefetch3s?:boolean } = {}): Promise<void> {
+    const background = opts.background ?? false;
+    const missing = durations.filter((d) => !this.loadedDurations.has(d));
+    if (missing.length > 0) {
+      await Promise.all(missing.map((d) => this.loadSingle(d, background)));
+    }
+    const shouldPrefetch3s =
+      (opts.prefetch3s ?? true) &&
+      !background &&
+      durations.includes(1) &&
+      !this.loadedDurations.has(3) &&
+      !this.durationPromises.has(3) &&
+      Boolean(MODEL_INFO.files[3]);
+    if (shouldPrefetch3s) {
+      void this.loadSingle(3, true).catch(() => { /* retried transparently if 3s perceive is requested */ });
+    }
   }
 
   /**
    * Run the model on a screenshot and compute shares, metrics and scanpath.
+   * Awaits only the requested durationS (transparently awaiting background 3s if needed).
    * INTEGRITY: call this only after the bet is locked (see lib/run/session.ts perceiveAfterLock).
    */
   async perceive(shot:Shot, ctx:Omit<PerceiveContext, 'shotW'|'shotH'|'viewport'> & Partial<Pick<PerceiveContext, 'viewport'>>): Promise<PerceiveResult> {
-    await this.load([1, 3]);
+    await this.load([ctx.durationS], { prefetch3s: ctx.durationS === 1 });
     const id = this.nextId++;
     const m = await this.call({ type: 'perceive', id, src: shot.dataUrl, ctx: { ...ctx, viewport: ctx.viewport ?? shot.viewport, shotW: shot.width, shotH: shot.height } });
     if (m.type !== 'perception') throw new Error('unexpected worker reply');
@@ -120,9 +196,9 @@ export function useAttentionModel(opts:{ autoLoad?:boolean } = {}) {
     () => SERVER_STATE,
   );
   useEffect(() => {
-    if (opts.autoLoad && c && state.status === 'idle') c.load().catch(() => { /* surfaced via state */ });
+    if (opts.autoLoad && c && state.status === 'idle') c.load([1]).catch(() => { /* surfaced via state */ });
   }, [opts.autoLoad, c, state.status]);
-  const load = useCallback(() => getAttentionClient().load(), []);
+  const load = useCallback((durations?:DurationS[]) => getAttentionClient().load(durations), []);
   const perceive = useCallback((shot:Shot, ctx:Parameters<AttentionClient['perceive']>[1]) => getAttentionClient().perceive(shot, ctx), []);
   return { state, load, perceive, info: MODEL_INFO };
 }

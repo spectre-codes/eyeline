@@ -19,7 +19,14 @@ export type WorkerOut =
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const CACHE = 'eyeline-models-v1';
 const sessions = new Map<DurationS, { session:OrtSessionLike; version:string }>();
-let loading:Promise<void>|null = null;
+const loadingByDuration = new Map<DurationS, Promise<void>>();
+let ortQueue:Promise<unknown> = Promise.resolve();
+
+function enqueueOrt<T>(fn:()=>Promise<T>): Promise<T> {
+  const next = ortQueue.then(fn, fn);
+  ortQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 const post = (m:WorkerOut, transfer:Transferable[] = []) => scope.postMessage(m, transfer);
 
@@ -59,20 +66,22 @@ async function fetchModel(id:number, d:DurationS, url:string, expectedBytes:numb
   return bytes;
 }
 
-async function load(msg:Extract<WorkerIn, { type:'load' }>) {
-  const o = ort as unknown as OrtLike;
-  o.env.wasm.wasmPaths = msg.ortBase;
-  o.env.wasm.proxy = false;
-  o.env.wasm.numThreads = (scope as unknown as { crossOriginIsolated?:boolean }).crossOriginIsolated
-    ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 1))
-    : 1;
-  for (const d of msg.durations) {
-    if (sessions.has(d)) continue;
-    const f = msg.files[String(d)];
-    const url = msg.baseUrl + f.file;
+async function loadOne(
+  o:OrtLike,
+  msgId:number,
+  d:DurationS,
+  baseUrl:string,
+  f:{ file:string; sha256:string; bytes:number },
+): Promise<void> {
+  if (sessions.has(d)) return;
+  const existing = loadingByDuration.get(d);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const url = baseUrl + f.file;
     let bytes:Uint8Array;
     try {
-      bytes = await fetchModel(msg.id, d, url, f.bytes);
+      bytes = await fetchModel(msgId, d, url, f.bytes);
     } catch (e) {
       throw Object.assign(new Error(`Could not download the attention model (${f.file}): ${(e as Error).message}`), { code: 'MODEL_DOWNLOAD_FAILED' });
     }
@@ -86,11 +95,32 @@ async function load(msg:Extract<WorkerIn, { type:'load' }>) {
       if (!(await c.match(url))) await c.put(url, new Response(bytes.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } }));
     } catch { /* quota: not fatal */ }
     try {
-      const session = await createSession(o, bytes);
+      const session = await enqueueOrt(() => createSession(o, bytes));
       sessions.set(d, { session, version: modelVersionString(f.file, sha) });
     } catch (e) {
       throw Object.assign(new Error(`Model load failed: ${(e as Error).message}`), { code: 'MODEL_LOAD_FAILED' });
     }
+  })();
+
+  loadingByDuration.set(d, task);
+  try {
+    await task;
+  } finally {
+    if (loadingByDuration.get(d) === task) loadingByDuration.delete(d);
+  }
+}
+
+async function load(msg:Extract<WorkerIn, { type:'load' }>) {
+  const o = ort as unknown as OrtLike;
+  o.env.wasm.wasmPaths = msg.ortBase;
+  o.env.wasm.proxy = false;
+  o.env.wasm.numThreads = (scope as unknown as { crossOriginIsolated?:boolean }).crossOriginIsolated
+    ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 1))
+    : 1;
+  for (const d of msg.durations) {
+    const f = msg.files[String(d)];
+    if (!f) throw Object.assign(new Error(`Missing model manifest for ${d}s`), { code: 'MODEL_LOAD_FAILED' });
+    await loadOne(o, msg.id, d, msg.baseUrl, f);
   }
   const modelVersion:Partial<Record<DurationS, string>> = {};
   sessions.forEach((v, k) => { modelVersion[k] = v.version; });
@@ -110,14 +140,15 @@ async function decode(src:string): Promise<{ width:number; height:number; data:U
 
 async function perceive(msg:Extract<WorkerIn, { type:'perceive' }>) {
   const t0 = performance.now();
-  if (loading) await loading;
+  const pending = loadingByDuration.get(msg.ctx.durationS);
+  if (pending) await pending;
   const s = sessions.get(msg.ctx.durationS);
   if (!s) throw Object.assign(new Error(`model for ${msg.ctx.durationS}s not loaded`), { code: 'MODEL_LOAD_FAILED' });
   const img = await decode(msg.src);
   // analyse the first screen only
   const shotH = Math.min(img.height, msg.ctx.shotH || img.height);
   const first = shotH < img.height ? { width: img.width, height: shotH, data: img.data.subarray(0, img.width * shotH * 4) } : img;
-  const m = await predictMap(ort as unknown as OrtLike, s.session, first);
+  const m = await enqueueOrt(() => predictMap(ort as unknown as OrtLike, s.session, first));
   const perception = buildPerception(m, { ...msg.ctx, shotW: first.width, shotH: first.height });
   post({ type: 'perception', id: msg.id, perception, ms: Math.round(performance.now() - t0), inferMs: Math.round(m.inferMs), modelVersion: s.version }, [perception.map.buffer]);
 }
@@ -126,15 +157,12 @@ scope.onmessage = async (ev:MessageEvent<WorkerIn>) => {
   const msg = ev.data;
   try {
     if (msg.type === 'load') {
-      loading = load(msg);
-      await loading;
+      await load(msg);
     } else if (msg.type === 'perceive') {
       await perceive(msg);
     }
   } catch (e) {
     const err = e as Error & { code?:string };
     post({ type: 'error', id: msg.id, code: (err.code as 'MODEL_DOWNLOAD_FAILED'|'MODEL_LOAD_FAILED') ?? 'WORKER_FAILED', message: err.message || String(e) });
-  } finally {
-    if (msg.type === 'load') loading = null;
   }
 };

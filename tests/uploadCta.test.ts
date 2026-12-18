@@ -108,13 +108,17 @@ describe('upload mode: declutter_above_fold is disabled (no element roles)', () 
     expect(systemPrompt('diagnose', ['declutter_above_fold'])).toMatch(/Not available for this page: declutter_above_fold/);
     expect(systemPrompt('diagnose')).toMatch(/- declutter_above_fold:/);
   });
-  it('the payload of an upload run says so, and the user prompt does not repeat it', () => {
+  it('the payload of an upload run disables declutter (and headline_rewrite when pageText is empty), and the user prompt does not repeat it', () => {
     const shot = { viewport: 'desktop' as const, width: 1440, height: 900, dataUrl: '' };
     const baseline = { elShares: [{ id: 'b1', share: 0.5, rank: 1 }, { id: UPLOAD_CTA_ID, share: 0.004, rank: 2 }], metrics: [] } as unknown as Perception;
-    const input = { goal: { action: 'start a trial', audience: 'cold_ad' as const, ctaElId: UPLOAD_CTA_ID, source: 'upload' as const }, capture: { shots: [shot], elements: { desktop: els, mobile: [] }, pageText: '', palette: [] }, baseline };
-    const p = buildDiagnosePayload(input, 'desktop');
-    expect(p.disabledOps).toEqual(['declutter_above_fold']);
-    expect(buildMessages('diagnose', p)[1].content).not.toMatch(/disabledOps/);
-    expect(buildDiagnosePayload({ ...input, goal: { ...input.goal, source: 'url' } }, 'desktop').disabledOps).toBeUndefined();
+    const inputEmpty = { goal: { action: 'start a trial', audience: 'cold_ad' as const, ctaElId: UPLOAD_CTA_ID, source: 'upload' as const }, capture: { shots: [shot], elements: { desktop: els, mobile: [] }, pageText: '   ', palette: [] }, baseline };
+    const pEmpty = buildDiagnosePayload(inputEmpty, 'desktop');
+    expect(pEmpty.disabledOps).toEqual(['declutter_above_fold', 'headline_rewrite']);
+    expect(buildMessages('diagnose', pEmpty)[1].content).not.toMatch(/disabledOps/);
+    expect(buildMessages('diagnose', pEmpty)[0].content).not.toMatch(/- headline_rewrite:/);
+
+    const inputWithText = { ...inputEmpty, capture: { ...inputEmpty.capture, pageText: 'Ship faster with zero boilerplate' } };
+    expect(buildDiagnosePayload(inputWithText, 'desktop').disabledOps).toEqual(['declutter_above_fold']);
+    expect(buildDiagnosePayload({ ...inputEmpty, goal: { ...inputEmpty.goal, source: 'url' } }, 'desktop').disabledOps).toBeUndefined();
   });
 });

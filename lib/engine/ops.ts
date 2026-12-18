@@ -87,7 +87,7 @@ function opCss(op:Op, el:El, ctx:OpContext): { css:string; change?:StyleChange; 
       const bg = toHex(pick.bg), color = toHex(pick.text);
       const textChanged = !parseColor(el.color) || toHex(parseColor(el.color)!) !== color;
       return {
-        css: `${sel} {\n  background-color: ${bg} !important;\n  border-color: ${bg} !important;\n  color: ${color} !important;\n  font-weight: 600 !important;\n}`,
+        css: `${sel} {\n  background-color: ${bg} !important;\n  border-color: ${bg} !important;\n  color: ${color} !important;\n  font-weight: 600 !important;\n  max-width: 100% !important;\n  box-sizing: border-box !important;\n}`,
         change: { elId: el.id, label: elLabel(el), color, bg, fontPx: el.fontPx, newColors: textChanged ? [bg, color] : [bg] },
       };
     }
@@ -99,7 +99,7 @@ function opCss(op:Op, el:El, ctx:OpContext): { css:string; change?:StyleChange; 
       const padY = Math.min(40, Math.max(6, (h - 1.2 * f) / 2));
       const padX = Math.min(64, Math.max(10, (w - textW) / 2));
       return {
-        css: `${sel} {\n  font-size: ${px(f * 1.1)} !important;\n  padding: ${px(padY * 1.25)} ${px(padX * 1.25)} !important;\n}`,
+        css: `${sel} {\n  font-size: ${px(f * 1.1)} !important;\n  padding: ${px(padY * 1.25)} ${px(padX * 1.25)} !important;\n  max-width: 100% !important;\n  box-sizing: border-box !important;\n}`,
         change: { elId: el.id, label: elLabel(el), color: el.color, bg: el.bg, fontPx: f * 1.1, newColors: [], resized: true },
       };
     }

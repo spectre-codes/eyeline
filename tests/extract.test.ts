@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Browser } from 'playwright-core';
 import type { El } from '@/lib/contracts';
 import { closeBrowser, launchBrowser, localChromium } from '@/lib/server/browser';
-import { EXTRACT_JS } from '@/lib/server/inpage';
+import { DISMISS_COOKIES_JS, EXTRACT_JS } from '@/lib/server/inpage';
 
 type Extracted = { elements:El[]; ctaCandidates:string[] };
 const hasChromium = !!localChromium();
@@ -59,5 +59,33 @@ describe.skipIf(!hasChromium)('EXTRACT_JS CTA extraction (local Chromium, fixtur
     const below = EXAMPLE.replace('margin:200px auto', 'margin:900px auto');
     expect((await extract(below, { width: 390, height: 844 })).ctaTexts).toEqual([]);
     expect((await extract(below, { width: 390, height: 844 }, ['learn more'])).ctaTexts).toEqual(['Learn more']);
+  });
+
+  it('dismisses French/EU Axeptio cookie banners (refusal first) and excludes consent buttons from CTA candidates', async () => {
+    const FRENCH_CONSENT = `<html><body style="margin:0;font:16px sans-serif;background:#fff">
+      <main style="padding:40px">
+        <h1 style="font-size:48px">Facturation simple pour PME</h1>
+        <a href="/start" style="${BTN}">Démarrer gratuitement</a>
+      </main>
+      <div id="axeptio_overlay" style="position:fixed;bottom:16px;right:16px;padding:16px;background:#111;color:#fff">
+        <button id="btn-accept" style="${BTN}">Tout accepter</button>
+        <button id="btn-settings" style="${BTN}">Paramétrer</button>
+        <button id="btn-refuse" style="${BTN}" onclick="window.__clicked='refuse'">Tout refuser</button>
+      </div>
+    </body></html>`;
+    const ex = await extract(FRENCH_CONSENT);
+    expect(ex.ctaTexts).toEqual(['Démarrer gratuitement']);
+
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    try {
+      const page = await ctx.newPage();
+      await page.setContent(FRENCH_CONSENT);
+      const log = await page.evaluate(DISMISS_COOKIES_JS);
+      const clicked = await page.evaluate('window.__clicked');
+      expect(log).toMatch(/Tout refuser/i);
+      expect(clicked).toBe('refuse');
+    } finally {
+      await ctx.close();
+    }
   });
 });

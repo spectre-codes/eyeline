@@ -301,6 +301,66 @@ export type RunSession = {
   abPlan?:DecisionRecord['abPlan'];
 };
 
+// ── pure-math insights (lib/engine/insights.ts) ──
+export type DivergingFlowOpts = {
+  /** exponent applied to normalized |delta| (default 0.65) */
+  gamma?:number;
+  /** normalized |delta| below this threshold stays transparent (default 0.06) */
+  floor?:number;
+  /** maximum alpha 0..255 (default 235) */
+  maxAlpha?:number;
+};
+export type DivergingFlowResult = {
+  rgba:Uint8ClampedArray;
+  maxGain:number;
+  maxDrain:number;
+  /** total probability mass shifted: 0.5 * sum(|after[i] - before[i]|) */
+  netShiftMass:number;
+};
+
+export type CognitiveFunnelVerdict = 'healthy'|'hero_hijack'|'cta_starved';
+export type CognitiveFunnel = {
+  verdict:CognitiveFunnelVerdict;
+  summary:string;
+  headline1sPct:number;
+  cta1sPct:number;
+  headline3sPct?:number;
+  cta3sPct?:number;
+  hero1sPct?:number;
+  hero3sPct?:number;
+  ctaHandoverDeltaPct?:number;
+  has3s:boolean;
+};
+
+export type SaliencyCertaintyLevel = 'high'|'moderate'|'low';
+export type SaliencyCertainty = {
+  /** normalized Shannon entropy H / ln(N) in [0, 1]; lower = sharper focal points */
+  entropy:number;
+  level:SaliencyCertaintyLevel;
+  note:string;
+};
+
+export type VerificationSummary = {
+  claimsChecked:number;
+  claimsCorrected:number;
+  claimsDropped:number;
+  guardrailsChecked:number;
+  guardrailsBlocked:number;
+};
+
+export type PercentileTable = {
+  /** measured fair-share values from a real benchmark sample */
+  fairShares:number[];
+  cohort?:string;
+  source?:string;
+};
+export type StartupPercentile = {
+  percentile:number;
+  sampleSize:number;
+  medianFairShare:number;
+  label:string;
+};
+
 export function isApiError(x:unknown): x is ApiError {
   return !!x && typeof x === 'object' && 'error_code' in x;
 }

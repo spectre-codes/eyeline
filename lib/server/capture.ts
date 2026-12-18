@@ -5,27 +5,40 @@ import jpeg from 'jpeg-js';
 import type { Browser, Page } from 'playwright-core';
 import type { CaptureOut, El, Shot, Viewport } from '../contracts';
 import { deltaE2000Rgb, kmeansColors, parseColor, toHex, type RGB } from '../engine/color';
-import { VIEWPORTS, closeBrowser, egressBlocked, hardenPage, launchBrowser, newSafeContext, settle, type ContextOpts } from './browser';
+import { VIEWPORTS, closeBrowser, egressBlocked, hardenPage, launchBrowser, newSafeContext, settle, withBrowserSlot, type ContextOpts } from './browser';
 import { BOT_CHECK_JS, DISMISS_COOKIES_JS, EXTRACT_JS, MEASURE_JS } from './inpage';
 import { alignMobileIds } from '../engine/viewportMatch';
 import { EGRESS_HEADER } from './egress';
 import { assertSafeUrl, MAX_REDIRECTS, SsrfError } from './ssrf';
 
+export const SCREENSHOT_TIMEOUT_MS = 12_000;
+export const CAPTURE_BUDGET_MS = 22_000;
+
 export class CaptureError extends Error {
-  constructor(public code:'blocked_by_site'|'capture_failed'|'timeout'|'invalid_url'|'blocked_url', message:string) {
+  constructor(public code:'bad_request'|'blocked_by_site'|'capture_failed'|'timeout'|'invalid_url'|'blocked_url', message:string) {
     super(message);
   }
 }
 
+/** Reject non-HTML responses (e.g., application/pdf, application/zip, binaries) cleanly. */
+export function assertHtmlContentType(contentType:string|undefined): void {
+  if (!contentType) return;
+  const mime = contentType.split(';')[0].trim().toLowerCase();
+  if (!mime || mime === 'text/html' || mime === 'application/xhtml+xml') return;
+  throw new CaptureError('bad_request', `Expected an HTML web page, but the URL returned ${mime}. Submit a landing page URL or upload a screenshot instead.`);
+}
+
 type Extracted = { elements:El[]; ctaCandidates:string[]; palette:string[]; pageText:string; title:string };
 
-export async function openPage(browser:Browser, url:string, viewport:Viewport, notes:string[], opts:ContextOpts = {}): Promise<Page> {
+export async function openPage(browser:Browser, url:string, viewport:Viewport, notes:string[], opts:ContextOpts & { deadlineAt?:number } = {}): Promise<Page> {
   const context = await newSafeContext(browser, viewport, { ...opts, notes });
   const page = await context.newPage();
   await hardenPage(page);
+  const remaining = () => (opts.deadlineAt ? opts.deadlineAt - Date.now() : 20_000);
+  const gotoTimeout = Math.max(3_000, Math.min(20_000, remaining()));
   let res;
   try {
-    res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+    res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: gotoTimeout });
   } catch (e) {
     const msg = (e as Error).message;
     const refused = egressBlocked(browser);
@@ -42,8 +55,10 @@ export async function openPage(browser:Browser, url:string, viewport:Viewport, n
   }
   if (status === 403 || status === 429) throw new CaptureError('blocked_by_site', `The site refused automated access (HTTP ${status}).`);
   if (status >= 400) throw new CaptureError('capture_failed', `The page returned HTTP ${status}.`);
+  assertHtmlContentType(res?.headers()['content-type']);
   if (viewport === 'desktop') notes.push(`Opened ${new URL(page.url()).host} (HTTP ${status})`);
-  await settle(page, viewport === 'desktop' ? notes : undefined);
+  const settleBudget = opts.deadlineAt ? Math.max(500, Math.min(6000, remaining() - 2500)) : 6000;
+  await settle(page, viewport === 'desktop' ? notes : undefined, settleBudget);
   const cookie = (await page.evaluate(DISMISS_COOKIES_JS).catch(() => '')) as string;
   if (cookie) { notes.push(`${cookie} (${viewport})`); await page.waitForTimeout(500); }
   if (await page.evaluate(BOT_CHECK_JS).catch(() => false)) {
@@ -55,7 +70,7 @@ export async function openPage(browser:Browser, url:string, viewport:Viewport, n
 
 export async function screenshot(page:Page, viewport:Viewport): Promise<Shot> {
   const v = VIEWPORTS[viewport];
-  const buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: false, animations: 'disabled', caret: 'hide' });
+  const buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: false, animations: 'disabled', caret: 'hide', timeout: SCREENSHOT_TIMEOUT_MS });
   return { viewport, width: v.width, height: v.height, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}` };
 }
 
@@ -111,7 +126,7 @@ function normaliseColors(els:(El & { bgFromPixels?:boolean })[], shot:Shot): El[
   });
 }
 
-export async function capturePage(input:string, opts:ContextOpts & { browser?:Browser } = {}): Promise<CaptureOut> {
+export async function capturePage(input:string, opts:ContextOpts & { browser?:Browser; budgetMs?:number } = {}): Promise<CaptureOut> {
   const notes:string[] = ['Resolving URL safely'];
   let url:URL;
   try {
@@ -120,45 +135,64 @@ export async function capturePage(input:string, opts:ContextOpts & { browser?:Br
     if (e instanceof SsrfError) throw new CaptureError(e.code, e.message);
     throw e;
   }
-  const browser = opts.browser ?? (await launchBrowser({ egressGuard: !opts.allowPrivate, lookup: opts.lookup }));
-  try {
-    const shots:Shot[] = [];
-    const elements = { desktop: [] as El[], mobile: [] as El[] };
-    let meta:Extracted|null = null;
-    for (const viewport of ['desktop', 'mobile'] as Viewport[]) {
-      const page = await openPage(browser, url.href, viewport, notes, opts);
-      try {
-        if (viewport === 'mobile' && meta) {
-          const want = meta.ctaCandidates.map((id) => meta!.elements.find((e) => e.id === id)?.text?.toLowerCase()).filter(Boolean);
-          await page.evaluate(`window.__eyelineWantCtas = ${JSON.stringify(want)}`);
+  const budgetMs = opts.budgetMs ?? CAPTURE_BUDGET_MS;
+  const run = async (): Promise<CaptureOut> => {
+    const started = Date.now();
+    const deadlineAt = started + budgetMs;
+    const browser = opts.browser ?? (await launchBrowser({ egressGuard: !opts.allowPrivate, lookup: opts.lookup }));
+    try {
+      const shots:Shot[] = [];
+      const elements = { desktop: [] as El[], mobile: [] as El[] };
+      let meta:Extracted|null = null;
+      for (const viewport of ['desktop', 'mobile'] as Viewport[]) {
+        if (viewport === 'mobile' && Date.now() >= deadlineAt) {
+          notes.push(`Soft time budget (${Math.round(budgetMs / 1000)} s) reached after desktop capture; skipped mobile pass to avoid timeout`);
+          break;
         }
-        const ex = (await page.evaluate(EXTRACT_JS)) as Extracted;
-        const shot = await screenshot(page, viewport);
-        shots.push(shot);
-        elements[viewport] = normaliseColors(ex.elements, shot);
-        notes.push(`Extracted ${ex.elements.length} elements (${viewport})`);
-        if (viewport === 'desktop') meta = ex;
-      } finally {
-        await page.context().close().catch(() => {});
+        try {
+          const page = await openPage(browser, url.href, viewport, notes, { ...opts, deadlineAt });
+          try {
+            if (viewport === 'mobile' && meta) {
+              const want = meta.ctaCandidates.map((id) => meta!.elements.find((e) => e.id === id)?.text?.toLowerCase()).filter(Boolean);
+              await page.evaluate(`window.__eyelineWantCtas = ${JSON.stringify(want)}`);
+            }
+            const ex = (await page.evaluate(EXTRACT_JS)) as Extracted;
+            const shot = await screenshot(page, viewport);
+            shots.push(shot);
+            elements[viewport] = normaliseColors(ex.elements, shot);
+            notes.push(`Extracted ${ex.elements.length} elements (${viewport})`);
+            if (viewport === 'desktop') meta = ex;
+          } finally {
+            await page.context().close().catch(() => {});
+          }
+        } catch (e) {
+          // If desktop already succeeded and mobile hit the soft deadline/timeout, return desktop cleanly.
+          if (viewport === 'mobile' && shots.length > 0 && (e instanceof CaptureError && e.code === 'timeout' || Date.now() >= deadlineAt)) {
+            notes.push('Mobile pass hit the capture time budget; returning desktop capture');
+            break;
+          }
+          throw e;
+        }
       }
+      // same element, same id in both viewports (responsive pages change selector paths)
+      const aligned = alignMobileIds(elements.desktop, elements.mobile);
+      elements.mobile = aligned.mobile;
+      if (aligned.matched) notes.push(`Matched ${aligned.matched} mobile element(s) to desktop by role and text`);
+      const palette = buildPalette(meta?.palette ?? [], shots[0]);
+      return {
+        runId: randomUUID(),
+        shots,
+        elements,
+        ctaCandidates: meta?.ctaCandidates ?? [],
+        pageText: meta?.pageText ?? '',
+        palette,
+        notes,
+      };
+    } finally {
+      if (!opts.browser) await closeBrowser(browser);
     }
-    // same element, same id in both viewports (responsive pages change selector paths)
-    const aligned = alignMobileIds(elements.desktop, elements.mobile);
-    elements.mobile = aligned.mobile;
-    if (aligned.matched) notes.push(`Matched ${aligned.matched} mobile element(s) to desktop by role and text`);
-    const palette = buildPalette(meta?.palette ?? [], shots[0]);
-    return {
-      runId: randomUUID(),
-      shots,
-      elements,
-      ctaCandidates: meta?.ctaCandidates ?? [],
-      pageText: meta?.pageText ?? '',
-      palette,
-      notes,
-    };
-  } finally {
-    if (!opts.browser) await closeBrowser(browser);
-  }
+  };
+  return opts.browser ? run() : withBrowserSlot(run);
 }
 
 /** Measure boxes for selectors in an open page (render route + tests). */

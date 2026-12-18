@@ -40,6 +40,44 @@ export const onServerless = () => !!(process.env.VERCEL || process.env.AWS_LAMBD
 const egressOf = new WeakMap<Browser, EgressProxy>();
 
 /**
+ * In-process 1-slot semaphore for Chromium launches. Prevents Vercel/Lambda OOM (HTTP 502) when
+ * concurrent /api/capture or /api/render requests hit the same warm container.
+ */
+let browserSlotTail:Promise<void> = Promise.resolve();
+export async function withBrowserSlot<T>(fn:()=>Promise<T>): Promise<T> {
+  const prev = browserSlotTail;
+  let release!:()=>void;
+  browserSlotTail = new Promise<void>((resolve) => { release = resolve; });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+const HEAVY_BINARY_RE = /\.(?:onnx|wasm)(?:$|[?#])/i;
+const TRACKER_HOST_RE = /(?:^|\.)(?:google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|hotjar\.com|hotjar\.io|fullstory\.com|intercom\.io|intercomcdn\.com|segment\.io|cdn\.segment\.com)$/i;
+const TRACKER_URL_RE = /(?:google-analytics|googletagmanager|doubleclick|hotjar|fullstory|intercom|cdn\.segment\.com|api\.segment\.io)/i;
+
+/**
+ * Decide whether a sub-resource request should be aborted in Chromium to save bandwidth/CPU and
+ * avoid self-capture stalls (*.onnx / *.wasm) or noisy analytics/tracker scripts.
+ */
+export function shouldAbortResource(rawUrl:string, resourceType?:string): string|null {
+  if (resourceType === 'media') return 'media';
+  let parsed:URL|null = null;
+  try { parsed = new URL(rawUrl); } catch { /* fall through */ }
+  const pathname = parsed?.pathname ?? rawUrl;
+  if (HEAVY_BINARY_RE.test(pathname) || HEAVY_BINARY_RE.test(rawUrl)) return 'heavy_binary';
+  if (resourceType !== 'document') {
+    const host = parsed?.hostname ?? '';
+    if (TRACKER_HOST_RE.test(host) || TRACKER_URL_RE.test(rawUrl)) return 'tracker';
+  }
+  return null;
+}
+
+/**
  * Launch headless Chromium. By default every connection goes through the egress guard
  * (lib/server/egress.ts), which enforces the SSRF rule at the network layer, redirect hops
  * included. `egressGuard:false` is only for our own scripts that load the local demo server.
@@ -124,7 +162,7 @@ export async function newSafeContext(browser:Browser, viewport:Viewport, opts:Co
       return route.abort('blockedbyclient');
     }
     const type = req.resourceType();
-    if (type === 'media') return route.abort('blockedbyclient'); // audio/video: never needed for a still screenshot
+    if (shouldAbortResource(req.url(), type)) return route.abort('blockedbyclient');
     if (type === 'document') {
       // documents: fetch ourselves so the size is capped
       try {
@@ -155,10 +193,11 @@ export async function hardenPage(page:Page) {
   page.on('download', (d) => d.cancel().catch(() => {}));
 }
 
-export async function settle(page:Page, notes?:string[]) {
+export async function settle(page:Page, notes?:string[], maxIdleMs = 6000) {
   const t0 = Date.now();
-  await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => notes?.push('Network still busy after 6 s; continuing'));
+  const idleTimeout = Math.max(500, Math.min(6000, maxIdleMs));
+  await page.waitForLoadState('networkidle', { timeout: idleTimeout }).catch(() => notes?.push(`Network still busy after ${Math.round(idleTimeout / 1000)} s; continuing`));
   await page.addStyleTag({ content: NO_MOTION_CSS }).catch(() => {});
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(Math.min(800, Math.max(150, idleTimeout)));
   return Date.now() - t0;
 }

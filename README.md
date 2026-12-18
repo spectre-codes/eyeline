@@ -185,19 +185,31 @@ Notes for the screens:
 | Ours vs Python onnxruntime + Pillow (training preprocessing) | Map CC 0.9997–0.9999 on Brewly, Ledgerly, Pulse, python.org and w3.org. |
 | `/api/capture` | example.com 3.7 s; linear.app 10–12 s; notion.com 14.6–15 s (desktop + mobile, end to end; the egress guard adds no measurable time) |
 | `/api/render`, 2 variants on example.com | 2.6 s |
-| Demo agent runs, offline rules | Brewly 5.8 s, Ledgerly 8.2 s (with reflection), Pulse 2.7 s; 0 LLM calls, 0 tokens, 1–2 render calls |
-| Model-predicted CTA change of the best variant (offline rules, desktop 1 s) | Brewly v1 (`cta_emphasis` + whitespace): +84 %, fair share 0.21 → 0.38. Its v3 `contrast_boost` now uses the brand red `#d13520` (4.61:1), so it passes; the old synthesized colour was rejected for ΔE 24.7. Ledgerly v4 (hero dampen + declutter): +34 %, fair share 0.41 → 0.56, after one reflection round. Pulse v1 (whitespace + scale): +50 %, fair share 0.91 → 1.05. These are **model predictions, not conversions.** |
-| Pulse (control) baseline, desktop 1 s | Fair share 0.907, CTA rank 4 of 6, contrast 7.9:1 (passes). Below 1.0, so the "healthy page" outcome does **not** apply. At 3 s the fair share is 1.25. |
+| Demo agent runs, offline rules | Brewly 5.4 s (1 round), Ledgerly 8.1 s (2 rounds, with reflection), Pulse 2.7 s (1 round); 0 LLM calls, 0 tokens, 1–2 render calls |
+| Model-predicted CTA change of the best variant (offline rules, desktop 1 s) | Brewly v1 (`cta_emphasis` + `whitespace_isolation`): `+0.119 pp` (`+84%` relative, `83.5%`), fair share `0.214 → 0.379` (stop rule met). Its v3 `contrast_boost` uses brand red `#d13520` (`4.61:1`, ΔE `0`), so it passes. Ledgerly v4 (`hero_media_dampen` + `declutter_above_fold` × 2): `+0.086 pp` (`+34%` relative, `34.2%`), fair share `0.414 → 0.555` (`+0.141`, stopped at budget 2/2 rounds, weak evidence — consider not shipping). Pulse v1 (`whitespace_isolation` + `cta_scale`): `+0.753 pp` (`+50%` relative, `50.3%`), fair share `0.907 → 1.045` (stop rule met). These are **model predictions, not conversions.** |
+| Pulse (control) baseline, desktop 1 s | Fair share `0.907`, CTA share `1.5%`, CTA rank `4 of 6`, contrast `7.9:1` (passes). Below 1.0, so the "healthy page" outcome does **not** apply. At 3 s the fair share is `1.25` (`1.251`). |
 
-**LLM mode (Groq free tier, recorded 2026-12-17; token counts from Groq's `usage` field):**
+**LLM mode (Groq free tier, recorded 2026-12-17; token counts from Groq's `usage` field, matching `public/demo/*/run.json` verbatim):**
 
-| Demo (`run.json`) | Model(s) | LLM calls | Tokens (prompt / completion) | LLM latency | Rounds | Best variant (model prediction) |
-|---|---|---|---|---|---|---|
-| Brewly | gpt-oss-120b | 1 | 1,300 / 512 | 2.2 s | 1 (stop rule met) | v1 `cta_emphasis` + `cta_scale` + whitespace: +206 %, fair share 0.21 → 0.48 |
-| Ledgerly | gpt-oss-120b | 2 | 3,616 / 840 | 3.6 s | 2 (budget; stop rule not met) | v1 `cta_scale`: +29 %, fair share 0.41 → 0.44 |
-| Pulse | gpt-oss-120b | 1 | 1,205 / 461 | 1.5 s | 1 (stop rule met by v1 `cta_emphasis`: fair share 0.91 → 1.12) | v2 `cta_scale`: +42 %, fair share 0.91 → 0.99 |
+| Demo (`run.json`) | Model(s) | LLM calls | Tokens (prompt / completion / total) | LLM latency | Rounds & `stopReason` | Variants (scored) | Best variant (model prediction, desktop 1 s) |
+|---|---|---|---|---|---|---|---|
+| Brewly | `openai/gpt-oss-120b` | 2 | 2,914 / 1,016 (3,930) | 3.46 s (`3,459 ms`) | 2 — `Stopped at budget (2/2 LLM calls): no variant met the stop rule; best v1 +0.082 pp (+58% relative), fair share +0.040. Weak evidence — consider not shipping.` | 5 (2 scored; 2 copy; 1 rejected) | `v1` (`contrast_boost` + `cta_scale`): `+0.082 pp` (`+58%` rel, `57.5%`), CTA `0.142% → 0.224%`, fair share `0.214 → 0.254` (`+0.040`) |
+| Ledgerly | `openai/gpt-oss-120b` | 2 | 3,653 / 815 (4,468) | 4.39 s (`4,391 ms`) | 2 — `Stopped at budget (2/2 LLM calls): no variant met the stop rule; best v1 +0.015 pp (+6% relative), fair share +0.025. Weak evidence — consider not shipping.` | 5 (4 scored; 1 copy; 0 rejected) | `v1` (`hero_media_dampen`): `+0.015 pp` (`+6%` rel, `6.1%`), CTA `0.251% → 0.266%`, fair share `0.414 → 0.439` (`+0.025`) |
+| Pulse | `openai/gpt-oss-20b` (after `gpt-oss-120b` `ETIMEDOUT` at `9,082 ms`) | 1 | 1,205 / 459 (1,664) | 0.92 s (`920 ms`) | 1 — `Stopped (1/2 LLM calls): only copy changes passed the guardrails, and copy is never scored by attention. No attention evidence either way: test the CSS patch with the A/B plan.` | 2 (0 scored; 1 copy; 1 rejected) | None scored (`topScore.variantId: null`, `"No variant was scored"`); `v1` (`declutter_above_fold`) tried to hide the headline and was blocked, leaving only `v2` (`headline_rewrite`) |
 
-The offline-rules recording of each page is in `run-offline.json` (0 tokens). **One variant was rejected across the six recordings:** in the LLM run, Pulse v3 tried to hide the page's main navigation, and the declutter guardrail blocked it. (In an earlier recording the LLM tried to hide Pulse's headline. That variant "won" with fair share 2.9 only because the headline was gone, and it is the reason this guardrail exists.) Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, declutter target, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
+**Offline rules mode (`public/demo/*/run-offline.json`, recorded 2026-12-17, 0 LLM calls, 0 tokens):**
+
+| Demo (`run-offline.json`) | Wall time | Rounds & `stopReason` | Variants (scored) | Best variant (model prediction, desktop 1 s) |
+|---|---|---|---|---|
+| Brewly | 5.4 s | 1 — `v1 met the stop rule (fair share ≥ 1.0, or ≥ +20% relative with ≥ +0.15 fair share): CTA attention +0.119 pp (+84% relative), fair share 0.214 → 0.379.` | 3 (3 scored; 0 rejected) | `v1` (`cta_emphasis` + `whitespace_isolation`): `+0.119 pp` (`+84%` rel, `83.5%`), CTA `0.142% → 0.261%`, fair share `0.214 → 0.379` |
+| Ledgerly | 8.1 s | 2 — `Stopped at budget (2/2 rounds, offline rules): no variant met the stop rule; best v4 +0.086 pp (+34% relative), fair share +0.141. Weak evidence — consider not shipping.` | 4 (4 scored; 0 rejected) | `v4` (`hero_media_dampen` + `declutter_above_fold` × 2): `+0.086 pp` (`+34%` rel, `34.2%`), CTA `0.251% → 0.336%`, fair share `0.414 → 0.555` (`+0.141`) |
+| Pulse | 2.7 s | 1 — `v1 met the stop rule (fair share ≥ 1.0, or ≥ +20% relative with ≥ +0.15 fair share): CTA attention +0.753 pp (+50% relative), fair share 0.907 → 1.045.` | 1 (1 scored; 0 rejected) | `v1` (`whitespace_isolation` + `cta_scale`): `+0.753 pp` (`+50%` rel, `50.3%`), CTA `1.5% → 2.25%`, fair share `0.907 → 1.045` |
+
+The offline-rules recording of each page is in `run-offline.json` (0 tokens). **Two variants were rejected across the six recordings** (both in the LLM `run.json` recordings; none in `run-offline.json`):
+- **Brewly `v4`** (`cta_scale` + `whitespace_isolation`): blocked by the contrast guardrail (`contrast 2.3 < 4.5 on 'Start my subscription'`, `#b3a291` on `#fbf6ef` at `16.5px`).
+- **Pulse `v1`** (`declutter_above_fold`): blocked by the declutter guardrail because it tried to hide the headline `"Know how your team is really doing."` (a protected element), leaving only `v2` (`headline_rewrite`) and therefore **0 scored variants** in Pulse's LLM run. (In an earlier recording before this guardrail existed, hiding Pulse's headline "won" with fair share 2.9 only because the headline was gone — the exact reason the declutter guardrail enforces protected elements.)
+
+In addition, `claims.check` actively verified and pruned ungrounded LLM claims in all three LLM runs: Brewly round 2 corrected `14 % → 0.142% (M1)` and dropped hypothesis 2 (`40 %` matched no measured value); Ledgerly round 1 dropped hypothesis 1 (`41%` matched no measured value); Pulse round 1 dropped hypothesis 1 (`90.7%` matched no measured value). Every variant carries its measured checks in `guardChecks` (contrast ratio, ΔE2000, word count, dark-pattern hits, ungrounded claims, declutter target, layout); `npx tsx scripts/dev/demo-report.ts` prints them.
 
 Smoke test (`scripts/dev/llm-smoke.ts`, one Brewly diagnose call each, 2026-12-17): all three models returned valid JSON with `finish_reason: stop`.
 

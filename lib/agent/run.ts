@@ -11,7 +11,7 @@
 import {
   COPY_OPS, METRIC, METRIC_IDS, OP_IDS, isApiError,
   type AgentResult, type AgentStep, type CaptureOut, type DiagnosePayload, type El, type GoalContract,
-  type Hypothesis, type LlmKind, type LlmRes, type Perception, type RenderReq, type RenderRes, type Shot,
+  type Hypothesis, type LlmKind, type LlmRes, type OpId, type Perception, type RenderReq, type RenderRes, type Shot,
   type TopScore, type Variant, type VariantCtaStats, type VariantWithChecks, type VariantScore, type Viewport, type DurationS,
 } from '../contracts';
 import { ctaStatsFor, fairShareOf, formatDeltaPp, formatRelPct, NO_CHANGE_PP, roundPct } from '../engine/ctaStats';
@@ -75,6 +75,13 @@ export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): Diagn
     .map((e) => ({ id: e.id, role: e.role, text: e.text?.slice(0, 80), share: roundPct(shares.get(e.id)!.share * 100), rank: shares.get(e.id)!.rank, bbox: e.bbox }));
   const shot = input.capture.shots.find((s) => s.viewport === viewport);
   const ctaRow = input.baseline.elShares.find((s) => s.id === input.goal.ctaElId);
+  const disabledOps:OpId[] = [];
+  if (input.goal.source === 'upload') {
+    // uploads: no element roles → no safe declutter target (guardrails.UPLOAD_DECLUTTER_OFF)
+    disabledOps.push('declutter_above_fold');
+    // uploads with no extracted page text: copy rewrites cannot pass grounding, so don't waste an LLM slot
+    if (!input.capture.pageText.trim()) disabledOps.push('headline_rewrite');
+  }
   return {
     goal: { action: input.goal.action, audience: input.goal.audience, ctaElId: input.goal.ctaElId },
     viewport,
@@ -83,8 +90,7 @@ export function buildDiagnosePayload(input:AgentInput, viewport:Viewport): Diagn
     pageText: input.capture.pageText.slice(0, 1500),
     palette: input.capture.palette.slice(0, 8),
     ...(shot ? { ctaFairShare: Math.round(fairShareOf(ctaRow, shot.width, shot.height) * 1000) / 1000 } : {}),
-    // uploads: no element roles → no safe declutter target (guardrails.UPLOAD_DECLUTTER_OFF)
-    ...(input.goal.source === 'upload' ? { disabledOps: ['declutter_above_fold' as const] } : {}),
+    ...(disabledOps.length ? { disabledOps } : {}),
   };
 }
 

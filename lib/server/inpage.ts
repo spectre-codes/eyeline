@@ -1,10 +1,28 @@
 // In-page scripts, kept as plain JS strings: bundlers/tsx can inject helpers (e.g. __name) into
 // functions passed to page.evaluate, which then fail inside the page. Strings are immune.
 
+/** Consent / cookie CTA exclusion pattern (shared with EXTRACT_JS). */
+export const CONSENT_CTA_RE = /accept|reject|cookie|consent|accepter|refuser|param[eé]trer/i;
+
 /** Dismiss cookie/consent banners. Returns a log line (or ''). Privacy-preserving choices first. */
 export const DISMISS_COOKIES_JS = String.raw`(() => {
-  const CONTAINER = /cookie|consent|gdpr|cmp|onetrust|didomi|usercentrics|cookiebot|truste|privacy-banner/i;
-  const ORDER = [/reject all/i, /decline/i, /only necessary|necessary only|essential only/i, /accept all/i, /^\s*accept\s*$/i, /accept/i, /agree/i, /got it/i];
+  const CONTAINER = /cookie|consent|gdpr|rgpd|cmp|onetrust|didomi|usercentrics|cookiebot|truste|privacy-banner|axeptio|tarteaucitron/i;
+  const ORDER = [
+    /reject all/i,
+    /tout refuser/i,
+    /continuer sans accepter/i,
+    /\brefuser\b/i,
+    /decline/i,
+    /only necessary|necessary only|essential only/i,
+    /accept all/i,
+    /tout accepter/i,
+    /accepter et fermer/i,
+    /^\s*accept\s*$/i,
+    /^\s*accepter\s*$/i,
+    /accept/i,
+    /agree/i,
+    /got it/i,
+  ];
   const containers = [...document.querySelectorAll('body *')].filter((el) => {
     const s = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '');
     return CONTAINER.test(s);
@@ -154,12 +172,13 @@ export const EXTRACT_JS = String.raw`(() => {
   // CTAs: button-like controls ranked by prominence; plain links in the first screen count too
   // (with a low score), so a page whose only action is an unstyled "Learn more" link still has a CTA
   const VERB = /start|get|try|sign ?up|join|buy|book|subscribe|request|demo|free|order|shop|create|download|contact|register|claim|begin|apply|see plans|choose/i;
+  const CONSENT_TEXT = /accept|reject|cookie|consent|accepter|refuser|param[eé]trer/i;
   const lum = (c) => { const m = c.match(/\d+(\.\d+)?/g); if (!m) return 1; const f = (v) => { v = v / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(+m[0]) + 0.7152 * f(+m[1]) + 0.0722 * f(+m[2]); };
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const ctas = [];
   for (const el of document.querySelectorAll('a, button, [role=button], input[type=submit], input[type=button]')) {
     if (!shown(el) || decorative(el)) continue;
-    const t = text(el); if (!t || t.length > 60) continue;
+    const t = text(el); if (!t || t.length > 60 || CONSENT_TEXT.test(t)) continue;
     const cs = getComputedStyle(el); const r = el.getBoundingClientRect();
     if (r.height > 120 || r.width > 600) continue; // cards and banners are not buttons
     const ownBg = effBg(el); const parentBg = el.parentElement ? effBg(el.parentElement) : 'rgb(255,255,255)';
