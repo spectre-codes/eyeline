@@ -1,8 +1,17 @@
 // In-page scripts, kept as plain JS strings: bundlers/tsx can inject helpers (e.g. __name) into
 // functions passed to page.evaluate, which then fail inside the page. Strings are immune.
 
-/** Consent / cookie CTA exclusion pattern (shared with EXTRACT_JS). */
-export const CONSENT_CTA_RE = /accept|reject|cookie|consent|accepter|refuser|param[eé]trer/i;
+/**
+ * Consent / cookie CTA exclusion pattern (shared with EXTRACT_JS).
+ * Matches explicit cookie/consent terms anywhere, or standalone consent button phrases (anchored),
+ * so real product CTAs like "Start accepting payments" are never filtered out.
+ */
+export const CONSENT_CTA_RE = /\b(?:cookies?|consent(?:ement)?|gdpr|rgpd|axeptio|onetrust|didomi|cookiebot|param[eé]trer)\b|^(?:accept(?:\s+all|\s+and\s+(?:close|continue))?|reject(?:\s+all)?|decline(?:\s+all)?|allow(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|tout\s+accepter|tout\s+refuser|accepter(?:\s+et\s+(?:fermer|continuer))?|refuser(?:\s+et\s+continuer)?|continuer\s+sans\s+accepter|g[eé]rer\s+les\s+(?:pr[eé]f[eé]rences|cookies))$/i;
+
+export function isConsentCtaText(rawText:string): boolean {
+  const cleaned = rawText.replace(/^[\s.,!?:;×✕✓✔-]+|[\s.,!?:;×✕✓✔-]+$/g, '').replace(/\s+/g, ' ');
+  return Boolean(cleaned) && CONSENT_CTA_RE.test(cleaned);
+}
 
 /** Dismiss cookie/consent banners. Returns a log line (or ''). Privacy-preserving choices first. */
 export const DISMISS_COOKIES_JS = String.raw`(() => {
@@ -172,13 +181,26 @@ export const EXTRACT_JS = String.raw`(() => {
   // CTAs: button-like controls ranked by prominence; plain links in the first screen count too
   // (with a low score), so a page whose only action is an unstyled "Learn more" link still has a CTA
   const VERB = /start|get|try|sign ?up|join|buy|book|subscribe|request|demo|free|order|shop|create|download|contact|register|claim|begin|apply|see plans|choose/i;
-  const CONSENT_TEXT = /accept|reject|cookie|consent|accepter|refuser|param[eé]trer/i;
+  const CONSENT_TEXT = /\b(?:cookies?|consent(?:ement)?|gdpr|rgpd|axeptio|onetrust|didomi|cookiebot|param[eé]trer)\b|^(?:accept(?:\s+all|\s+and\s+(?:close|continue))?|reject(?:\s+all)?|decline(?:\s+all)?|allow(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|tout\s+accepter|tout\s+refuser|accepter(?:\s+et\s+(?:fermer|continuer))?|refuser(?:\s+et\s+continuer)?|continuer\s+sans\s+accepter|g[eé]rer\s+les\s+(?:pr[eé]f[eé]rences|cookies))$/i;
+  const CONSENT_BOX = /cookie|consent|gdpr|rgpd|cmp|onetrust|didomi|usercentrics|cookiebot|truste|privacy-banner|axeptio|tarteaucitron/i;
+  const CONSENT_ACTION = /\b(?:accept|reject|decline|allow|accepter|refuser|agree|got it)\b/i;
+  const isConsentControl = (el, rawText) => {
+    const cleaned = rawText.replace(/^[\s.,!?:;×✕✓✔-]+|[\s.,!?:;×✕✓✔-]+$/g, '').replace(/\s+/g, ' ');
+    if (CONSENT_TEXT.test(cleaned)) return true;
+    if (!CONSENT_ACTION.test(cleaned)) return false;
+    let cur = el.parentElement;
+    for (let depth = 0; cur && depth < 6; depth++, cur = cur.parentElement) {
+      const sig = (cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '') + ' ' + (cur.getAttribute('aria-label') || '');
+      if (CONSENT_BOX.test(sig)) return true;
+    }
+    return false;
+  };
   const lum = (c) => { const m = c.match(/\d+(\.\d+)?/g); if (!m) return 1; const f = (v) => { v = v / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(+m[0]) + 0.7152 * f(+m[1]) + 0.0722 * f(+m[2]); };
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const ctas = [];
   for (const el of document.querySelectorAll('a, button, [role=button], input[type=submit], input[type=button]')) {
     if (!shown(el) || decorative(el)) continue;
-    const t = text(el); if (!t || t.length > 60 || CONSENT_TEXT.test(t)) continue;
+    const t = text(el); if (!t || t.length > 60 || isConsentControl(el, t)) continue;
     const cs = getComputedStyle(el); const r = el.getBoundingClientRect();
     if (r.height > 120 || r.width > 600) continue; // cards and banners are not buttons
     const ownBg = effBg(el); const parentBg = el.parentElement ? effBg(el.parentElement) : 'rgb(255,255,255)';

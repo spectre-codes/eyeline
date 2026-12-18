@@ -3,7 +3,7 @@
 import type { Browser } from 'playwright-core';
 import type { El, RenderOut, RenderReq, RenderShot } from '../contracts';
 import { parseColor, toHex } from '../engine/color';
-import { closeBrowser, launchBrowser, withBrowserSlot, type ContextOpts } from './browser';
+import { BrowserSlotTimeoutError, PageEvalTimeoutError, closeBrowser, closeContextSafe, evaluateWithTimeout, launchBrowser, withBrowserSlot, type ContextOpts } from './browser';
 import { CaptureError, measure, openPage, screenshot } from './capture';
 import { APPLY_JS, RESTORE_JS } from './inpage';
 import { assertSafeUrl, SsrfError } from './ssrf';
@@ -20,10 +20,16 @@ export async function renderVariants(req:RenderReq, opts:ContextOpts & { browser
     throw e;
   }
   const budgetMs = opts.budgetMs ?? RENDER_BUDGET_MS;
+  const started = Date.now();
+  const deadlineAt = started + budgetMs;
   const capped = req.variants.slice(0, MAX_VARIANTS);
+  const softFallback = (reason:string): RenderOut => ({
+    shots: capped.map((v) => ({ variantId: v.id, shot: null, error: reason })),
+  });
   const run = async (): Promise<RenderOut> => {
-    const started = Date.now();
-    const deadlineAt = started + budgetMs;
+    if (Date.now() >= deadlineAt) {
+      return softFallback('render soft deadline reached while waiting for browser slot; CSS patch fallback available');
+    }
     const notes:string[] = [];
     const browser = opts.browser ?? (await launchBrowser({ egressGuard: !opts.allowPrivate, lookup: opts.lookup }));
     const shots:RenderShot[] = [];
@@ -34,9 +40,7 @@ export async function renderVariants(req:RenderReq, opts:ContextOpts & { browser
       } catch (e) {
         // Soft deadline fallback: return CSS-only fallback entries instead of a 504 timeout.
         if (e instanceof CaptureError && e.code === 'timeout') {
-          return {
-            shots: capped.map((v) => ({ variantId: v.id, shot: null, error: 'render soft deadline reached while opening page; CSS patch fallback available' })),
-          };
+          return softFallback('render soft deadline reached while opening page; CSS patch fallback available');
         }
         throw e;
       }
@@ -47,10 +51,11 @@ export async function renderVariants(req:RenderReq, opts:ContextOpts & { browser
             continue;
           }
           try {
-            await page.evaluate(`(${APPLY_JS})(${JSON.stringify({ css: v.css, textChanges: v.textChanges, selectors: req.selectors })})`);
+            const evalLimit = Math.max(1_000, Math.min(6_000, deadlineAt - Date.now()));
+            await evaluateWithTimeout(page, `(${APPLY_JS})(${JSON.stringify({ css: v.css, textChanges: v.textChanges, selectors: req.selectors })})`, evalLimit);
             await page.waitForTimeout(300);
-            const m = await measure(page, req.selectors, req.ctaElId, req.headlineElId);
-            const shot = await screenshot(page, req.viewport);
+            const m = await measure(page, req.selectors, req.ctaElId, req.headlineElId, Math.max(1_000, Math.min(6_000, deadlineAt - Date.now())));
+            const shot = await screenshot(page, req.viewport, Math.max(1_500, deadlineAt - Date.now()));
             const elements:El[] = [];
             for (const [id, box] of Object.entries(m.boxes)) {
               if (!box) continue;
@@ -64,18 +69,30 @@ export async function renderVariants(req:RenderReq, opts:ContextOpts & { browser
             }
             shots.push({ variantId: v.id, shot, elements, layout: { ctaInViewport: m.ctaInViewport, overlapsHeadline: m.overlapsHeadline } });
           } catch (e) {
+            if (e instanceof PageEvalTimeoutError) {
+              shots.push({ variantId: v.id, shot: null, error: 'page script stopped responding; CSS patch fallback available' });
+              break;
+            }
             shots.push({ variantId: v.id, shot: null, error: (e as Error).message.split('\n')[0].slice(0, 160) });
           } finally {
-            await page.evaluate(RESTORE_JS).catch(() => {});
+            await evaluateWithTimeout(page, RESTORE_JS, 2_000).catch(() => {});
           }
         }
       } finally {
-        await page.context().close().catch(() => {});
+        await closeContextSafe(page.context());
       }
     } finally {
       if (!opts.browser) await closeBrowser(browser);
     }
     return { shots };
   };
-  return opts.browser ? run() : withBrowserSlot(run);
+  if (opts.browser) return run();
+  try {
+    return await withBrowserSlot(run, { waitTimeoutMs: Math.max(1_000, deadlineAt - Date.now()) });
+  } catch (e) {
+    if (e instanceof BrowserSlotTimeoutError) {
+      return softFallback('render browser queue busy; CSS patch fallback available');
+    }
+    throw e;
+  }
 }

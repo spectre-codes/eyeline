@@ -306,7 +306,7 @@ EYELINE maintains a strict license separation between **software/weights (MIT)**
   - Uploads use a block detector. The CTA is pre-selected only when a box looks like a button; otherwise the user draws it. Declutter is off for uploads.
   - Sites that paint backgrounds on detached layers get their background colour from the screenshot pixels.
 - Inference is single-threaded unless the page is cross-origin isolated (COOP/COEP), about 1 s per map.
-- The Vercel deployment was not verified in this build. The build traces put each capture/render function at about 85 MB uncompressed (the Chromium archive is 76.5 MB of that), under the 250 MB limit, and no model or demo file is traced into any function. If the static model files are too large for a deployment, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
+- Build traces (`node scripts/dev/function-sizes.mjs`) measure `/api/capture`, `/api/render`, and `/api/health` at **84.8 MB** uncompressed each (< 85 MB; the `@sparticuz/chromium` archive is 76.5 MB of that) and `/api/llm` at **1.3 MB** — well under Vercel's 250 MB serverless limit, with no model, demo, or `@playwright/test` file traced into any API function. Live Vercel Preview validation is pending the branch deployment; if static model files ever exceed hosting limits, host them on a Hugging Face model repo and set `NEXT_PUBLIC_MODEL_BASE_URL`.
 - The Groq free tier allows about 8K tokens per minute per model. One run uses up to about 4.5K, so back-to-back live runs can hit a 429. The gateway then moves to the next model at once, and falls back to the offline rules if all three are limited. A reply cut off at the 1,500-token completion cap counts as invalid, and the gateway moves on.
 
 ## Tests

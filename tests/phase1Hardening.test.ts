@@ -1,12 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { DiagnosePayload, DurationS, El, Hypothesis, Perception } from '@/lib/contracts';
+import type { DiagnosePayload, DurationS, El, Hypothesis, Perception, Variant } from '@/lib/contracts';
 import { checkClaimNumbers, checkClaims, measuredPool } from '@/lib/agent/claimNumbers';
-import { buildVariant } from '@/lib/engine/ops';
+import { buildVariant, patchCss } from '@/lib/engine/ops';
 import { AttentionClient, type WorkerLike } from '@/lib/hooks/useAttentionModel';
 import type { WorkerIn, WorkerOut } from '@/lib/engine/attention.worker';
-import { shouldAbortResource, withBrowserSlot } from '@/lib/server/browser';
+import { BrowserSlotTimeoutError, shouldAbortResource, withBrowserSlot } from '@/lib/server/browser';
 import { assertHtmlContentType, CAPTURE_BUDGET_MS, CaptureError, SCREENSHOT_TIMEOUT_MS } from '@/lib/server/capture';
-import { CONSENT_CTA_RE, DISMISS_COOKIES_JS, EXTRACT_JS } from '@/lib/server/inpage';
+import { CONSENT_CTA_RE, DISMISS_COOKIES_JS, EXTRACT_JS, isConsentCtaText } from '@/lib/server/inpage';
 import { llmGateway, parseJsonObject, shouldCascadeStatus, systemPrompt, userPrompt } from '@/lib/server/llm';
 import { RENDER_BUDGET_MS } from '@/lib/server/render';
 
@@ -145,6 +147,44 @@ describe('Server capture/render hardening', () => {
     }
     expect(shouldAbortResource('https://example.com/', 'document')).toBeNull();
     expect(shouldAbortResource('https://example.com/app.js', 'script')).toBeNull();
+    // First-party assets whose path happens to contain tracker vendor names must NOT be blocked
+    expect(shouldAbortResource('https://startup.example.com/css/intercom.css', 'stylesheet')).toBeNull();
+    expect(shouldAbortResource('https://startup.example.com/logos/intercom.svg', 'image')).toBeNull();
+    expect(shouldAbortResource('https://startup.example.com/img/hotjar-logo.png', 'image')).toBeNull();
+    expect(shouldAbortResource('https://startup.example.com/case-study/fullstory.webp', 'image')).toBeNull();
+  });
+
+  it('bounds wait time in withBrowserSlot so a slow holder fails timed-out waiters without executing them later', async () => {
+    let releaseFirst!:() => void;
+    const firstDone = new Promise<void>((r) => { releaseFirst = r; });
+    let ranTimedOut = false;
+    let ranThird = false;
+
+    const first = withBrowserSlot(async () => {
+      await firstDone;
+      return 'first';
+    });
+
+    const second = withBrowserSlot(
+      async () => {
+        ranTimedOut = true;
+        return 'second';
+      },
+      { waitTimeoutMs: 25 },
+    );
+
+    await expect(second).rejects.toBeInstanceOf(BrowserSlotTimeoutError);
+
+    const third = withBrowserSlot(async () => {
+      ranThird = true;
+      return 'third';
+    });
+
+    releaseFirst();
+    expect(await first).toBe('first');
+    expect(await third).toBe('third');
+    expect(ranTimedOut).toBe(false);
+    expect(ranThird).toBe(true);
   });
 
   it('serializes concurrent work with the 1-slot browser semaphore and recovers after errors', async () => {
@@ -181,13 +221,15 @@ describe('French/EU cookie dismissal & CTA consent filtering', () => {
     expect(DISMISS_COOKIES_JS.indexOf('continuer sans accepter')).toBeLessThan(DISMISS_COOKIES_JS.indexOf('accepter et fermer'));
   });
 
-  it('excludes English and French cookie/consent buttons from CTA candidates in EXTRACT_JS', () => {
+  it('excludes English and French cookie/consent buttons from CTA candidates without dropping real CTAs like "Start accepting payments"', () => {
     expect(EXTRACT_JS).toContain('CONSENT_TEXT');
-    for (const bad of ['Accept all', 'Reject all', 'Manage cookies', 'Consent', 'Tout accepter', 'Tout refuser', 'Paramétrer']) {
+    for (const bad of ['Accept all', 'Reject all', 'Manage cookies', 'Consent', 'Tout accepter', 'Tout refuser', 'Accepter et fermer', 'Continuer sans accepter', 'Paramétrer']) {
       expect(CONSENT_CTA_RE.test(bad), bad).toBe(true);
+      expect(isConsentCtaText(bad), bad).toBe(true);
     }
-    for (const good of ['Start free trial', 'Book a demo', 'Démarrer gratuitement', 'Essayer maintenant']) {
+    for (const good of ['Start free trial', 'Book a demo', 'Démarrer gratuitement', 'Essayer maintenant', 'Start accepting payments', 'Accept payments globally', 'Reject spam automatically']) {
       expect(CONSENT_CTA_RE.test(good), good).toBe(false);
+      expect(isConsentCtaText(good), good).toBe(false);
     }
   });
 });
@@ -331,5 +373,24 @@ describe('Mobile-safe CSS ops (lib/engine/ops.ts)', () => {
 
     const declutter = buildVariant('v5', [{ opId: 'declutter_above_fold', targetElId: 'proof' }], ctx);
     expect(declutter.css).toContain('visibility: hidden !important;');
+  });
+
+  it('patchCss preserves recorded demo variant CSS verbatim so exported patches never drift from Decision Record', () => {
+    for (const [slug, variantId] of [['brewly', 'v1'], ['ledgerly', 'v3']] as const) {
+      const demo = JSON.parse(readFileSync(join(process.cwd(), 'public', 'demo', slug, 'run.json'), 'utf8'));
+      const v:Variant = demo.agent.variants.find((x:Variant) => x.id === variantId);
+      const opCtx = { elements: demo.capture.elements.desktop, palette: demo.capture.palette, pageBg: '#ffffff' };
+
+      // Full keep: exported patch contains v.css verbatim (zero drift)
+      const fullKept = v.ops.map((o) => ({ variantId: v.id, opId: o.opId }));
+      const fullPatch = patchCss(demo.agent.variants, fullKept, opCtx);
+      expect(fullPatch).toContain(`/* from variant ${v.id} */\n${v.css.trim()}`);
+
+      // Partial keep (first op only): preserves the exact recorded block for that op without adding unmeasured rules
+      const partialPatch = patchCss(demo.agent.variants, [{ variantId: v.id, opId: v.ops[0].opId }], opCtx);
+      const firstBlock = v.css.trim().split(/\n\n(?=\/\*\s*[a-z_]+:)/)[0].trim();
+      expect(partialPatch).toContain(`/* from variant ${v.id} */\n${firstBlock}`);
+      if (!firstBlock.includes('max-width')) expect(partialPatch).not.toContain('max-width: 100%');
+    }
   });
 });

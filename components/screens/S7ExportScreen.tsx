@@ -198,16 +198,16 @@ export function S7ExportScreen({
 
   const ctaEl = session.goal?.ctaElId ? elById.get(session.goal.ctaElId) : undefined;
   const playwrightExport = useMemo(() => {
-    if (!artifact) return null;
+    if (!artifact || session.source === 'upload' || !session.goal?.url) return null;
     return generatePlaywrightSpec({
-      url: session.goal?.url ?? 'https://example.com',
-      goal: session.goal?.action ?? 'Primary conversion action',
+      url: session.goal.url,
+      goal: session.goal.action ?? 'Primary conversion action',
       ctaSelector: ctaEl?.selector ?? '[data-eyeline-cta]',
       ctaLabel: ctaEl?.text ?? 'Primary CTA',
       cssPatch: artifact.css,
       decisionHash: artifact.fullHash || artifact.shortHash,
     });
-  }, [artifact, session.goal?.url, session.goal?.action, ctaEl?.selector, ctaEl?.text]);
+  }, [artifact, session.source, session.goal?.url, session.goal?.action, ctaEl?.selector, ctaEl?.text]);
 
   const previewSnippet = useMemo(() => {
     if (!artifact) return null;
@@ -848,7 +848,7 @@ export function S7ExportScreen({
           )}
 
           {/* Expandable Markdown / JSON / Playwright Preview */}
-          {artifact && previewTab !== 'none' && (
+          {artifact && previewTab !== 'none' && (previewTab !== 'playwright' || playwrightExport) && (
             <section className="rounded-xl border border-zinc-800 bg-[#131316] p-5">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-xs font-medium text-zinc-300">

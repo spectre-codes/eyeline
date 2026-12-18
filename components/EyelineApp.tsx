@@ -138,6 +138,15 @@ function mapCaptureError(code: string, message: string): CaptureErrorBanner {
   };
 }
 
+function demoPageUrl(slug: DemoSlug, sitePath?: string): string {
+  const origin =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : 'https://eyeline-five.vercel.app';
+  const raw = sitePath || `/demo-sites/${slug}/`;
+  return raw.endsWith('.html') ? `${origin}${raw}` : `${origin}${raw.replace(/\/$/, '')}/index.html`;
+}
+
 export function EyelineApp() {
   // Start downloading the in-browser attention model in the background immediately on S1
   const model = useAttentionModel({ autoLoad: true });
@@ -310,6 +319,7 @@ export function EyelineApp() {
           audience: payload.audience,
           ctaElId: defaultCta,
           source: 'demo',
+          url: demoPageUrl(activeDemo.slug, activeDemo.run.sitePath),
           baseline: payload.baseline ?? activeDemo.run.suggestedGoal.baseline,
           dailyVisitors: payload.dailyVisitors ?? activeDemo.run.suggestedGoal.dailyVisitors,
         };
@@ -408,6 +418,7 @@ export function EyelineApp() {
       audience: run.suggestedGoal.audience,
       ctaElId: defaultCta,
       source: 'demo',
+      url: demoPageUrl(slug, run.sitePath),
       baseline: run.suggestedGoal.baseline,
       dailyVisitors: run.suggestedGoal.dailyVisitors,
     };

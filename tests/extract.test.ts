@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Browser } from 'playwright-core';
 import type { El } from '@/lib/contracts';
-import { closeBrowser, launchBrowser, localChromium } from '@/lib/server/browser';
+import { closeBrowser, evaluateWithTimeout, launchBrowser, localChromium, PageEvalTimeoutError } from '@/lib/server/browser';
 import { DISMISS_COOKIES_JS, EXTRACT_JS } from '@/lib/server/inpage';
 
 type Extracted = { elements:El[]; ctaCandidates:string[] };
@@ -88,4 +88,36 @@ describe.skipIf(!hasChromium)('EXTRACT_JS CTA extraction (local Chromium, fixtur
       await ctx.close();
     }
   });
+
+  it('keeps real product CTAs containing "accept" (e.g. "Start accepting payments") while excluding consent buttons', async () => {
+    const FINTECH = `<html><body style="margin:0;font:16px sans-serif;background:#fff">
+      <main style="padding:40px">
+        <h1 style="font-size:48px">Modern payments for internet businesses</h1>
+        <a href="/signup" style="${BTN}">Start accepting payments</a>
+      </main>
+      <div class="cookie-banner" style="position:fixed;bottom:12px;left:12px;padding:12px;background:#111;color:#fff">
+        <button style="${BTN}">Accept all</button>
+        <button style="${BTN}">Accept &amp; continue</button>
+        <button style="${BTN}">Manage cookies</button>
+      </div>
+    </body></html>`;
+    const ex = await extract(FINTECH);
+    expect(ex.ctaTexts).toEqual(['Start accepting payments']);
+  });
+
+  it('aborts evaluateWithTimeout promptly on an infinite-loop page without wedging the browser', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    try {
+      const page = await ctx.newPage();
+      await page.setContent('<html><body><h1>Busy</h1></body></html>');
+      const t0 = Date.now();
+      await expect(evaluateWithTimeout(page, '(() => { while (true) {} })()', 400)).rejects.toBeInstanceOf(PageEvalTimeoutError);
+      expect(Date.now() - t0).toBeLessThan(4000);
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+    // Verify a normal extraction still succeeds immediately afterward
+    const ex = await extract(EXAMPLE);
+    expect(ex.ctaTexts).toEqual(['Learn more']);
+  }, 15_000);
 });

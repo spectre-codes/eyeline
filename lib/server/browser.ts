@@ -39,16 +39,65 @@ export const onServerless = () => !!(process.env.VERCEL || process.env.AWS_LAMBD
 
 const egressOf = new WeakMap<Browser, EgressProxy>();
 
+export const DEFAULT_BROWSER_SLOT_WAIT_MS = 15_000;
+export const DEFAULT_EVAL_TIMEOUT_MS = 8_000;
+
+export class BrowserSlotTimeoutError extends Error {
+  constructor(message = 'Server browser queue busy; please retry shortly.') {
+    super(message);
+    this.name = 'BrowserSlotTimeoutError';
+  }
+}
+
+export class PageEvalTimeoutError extends Error {
+  constructor(message = 'Page script evaluation timed out.') {
+    super(message);
+    this.name = 'PageEvalTimeoutError';
+  }
+}
+
 /**
  * In-process 1-slot semaphore for Chromium launches. Prevents Vercel/Lambda OOM (HTTP 502) when
- * concurrent /api/capture or /api/render requests hit the same warm container.
+ * concurrent /api/capture or /api/render requests hit the same warm container, while bounding queue
+ * wait time so a slow or hung capture never wedges later requests indefinitely.
  */
 let browserSlotTail:Promise<void> = Promise.resolve();
-export async function withBrowserSlot<T>(fn:()=>Promise<T>): Promise<T> {
+export async function withBrowserSlot<T>(
+  fn:()=>Promise<T>,
+  opts:{ waitTimeoutMs?:number } = {},
+): Promise<T> {
+  const waitTimeoutMs = opts.waitTimeoutMs ?? DEFAULT_BROWSER_SLOT_WAIT_MS;
   const prev = browserSlotTail;
   let release!:()=>void;
   browserSlotTail = new Promise<void>((resolve) => { release = resolve; });
-  await prev;
+
+  let timedOut = false;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    if (waitTimeoutMs > 0 && Number.isFinite(waitTimeoutMs)) {
+      await Promise.race([
+        prev,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new BrowserSlotTimeoutError(`Server browser queue busy (waited ${Math.max(1, Math.round(waitTimeoutMs / 1000))} s). Try again shortly.`));
+          }, waitTimeoutMs);
+        }),
+      ]);
+    } else {
+      await prev;
+    }
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    // Pass the baton once the active holder releases; never execute `fn` after timing out.
+    void prev.finally(() => release());
+    throw e;
+  }
+  if (timer) clearTimeout(timer);
+  if (timedOut) {
+    release();
+    throw new BrowserSlotTimeoutError('Server browser queue wait expired.');
+  }
   try {
     return await fn();
   } finally {
@@ -56,13 +105,36 @@ export async function withBrowserSlot<T>(fn:()=>Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Run `page.evaluate(script)` with a hard deadline so an infinite JS loop on the target page
+ * cannot hang the serverless route or hold the browser slot until the platform 60 s kill.
+ */
+export async function evaluateWithTimeout<T>(page:Page, script:string, timeoutMs = DEFAULT_EVAL_TIMEOUT_MS): Promise<T> {
+  const ms = Math.max(250, timeoutMs);
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    return await Promise.race([
+      page.evaluate(script) as Promise<T>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void page.close({ runBeforeUnload: false }).catch(() => {});
+          reject(new PageEvalTimeoutError(`Page script did not respond within ${Math.max(1, Math.round(ms / 1000))} s.`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const HEAVY_BINARY_RE = /\.(?:onnx|wasm)(?:$|[?#])/i;
 const TRACKER_HOST_RE = /(?:^|\.)(?:google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|hotjar\.com|hotjar\.io|fullstory\.com|intercom\.io|intercomcdn\.com|segment\.io|cdn\.segment\.com)$/i;
-const TRACKER_URL_RE = /(?:google-analytics|googletagmanager|doubleclick|hotjar|fullstory|intercom|cdn\.segment\.com|api\.segment\.io)/i;
 
 /**
  * Decide whether a sub-resource request should be aborted in Chromium to save bandwidth/CPU and
- * avoid self-capture stalls (*.onnx / *.wasm) or noisy analytics/tracker scripts.
+ * avoid self-capture stalls (*.onnx / *.wasm) or third-party analytics/tracker hosts.
+ * Tracker matching is strictly hostname-only so first-party assets like `/css/intercom.css` or
+ * `/logos/intercom.svg` are never blocked.
  */
 export function shouldAbortResource(rawUrl:string, resourceType?:string): string|null {
   if (resourceType === 'media') return 'media';
@@ -72,7 +144,7 @@ export function shouldAbortResource(rawUrl:string, resourceType?:string): string
   if (HEAVY_BINARY_RE.test(pathname) || HEAVY_BINARY_RE.test(rawUrl)) return 'heavy_binary';
   if (resourceType !== 'document') {
     const host = parsed?.hostname ?? '';
-    if (TRACKER_HOST_RE.test(host) || TRACKER_URL_RE.test(rawUrl)) return 'tracker';
+    if (host && TRACKER_HOST_RE.test(host)) return 'tracker';
   }
   return null;
 }
@@ -111,9 +183,24 @@ export async function launchBrowser(opts:{ egressGuard?:boolean; lookup?:LookupF
   return browser;
 }
 
-/** Close the browser AND its egress guard (call in `finally`; safe to call twice). */
+/** Close a BrowserContext with a safety deadline so a wedged tab cannot stall cleanup. */
+export async function closeContextSafe(context:BrowserContext, timeoutMs = 2_000): Promise<void> {
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([
+    context.close().catch(() => {}),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
+/** Close the browser AND its egress guard (call in `finally`; bounded so a wedged page cannot hang teardown). */
 export async function closeBrowser(browser:Browser): Promise<void> {
-  await browser.close().catch(() => {});
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([
+    browser.close().catch(() => {}),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, 3_000); }),
+  ]);
+  if (timer) clearTimeout(timer);
   await egressOf.get(browser)?.close();
 }
 
@@ -197,7 +284,12 @@ export async function settle(page:Page, notes?:string[], maxIdleMs = 6000) {
   const t0 = Date.now();
   const idleTimeout = Math.max(500, Math.min(6000, maxIdleMs));
   await page.waitForLoadState('networkidle', { timeout: idleTimeout }).catch(() => notes?.push(`Network still busy after ${Math.round(idleTimeout / 1000)} s; continuing`));
-  await page.addStyleTag({ content: NO_MOTION_CSS }).catch(() => {});
+  let styleTimer:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([
+    page.addStyleTag({ content: NO_MOTION_CSS }).catch(() => {}),
+    new Promise<void>((resolve) => { styleTimer = setTimeout(resolve, Math.min(2_000, idleTimeout)); }),
+  ]);
+  if (styleTimer) clearTimeout(styleTimer);
   await page.waitForTimeout(Math.min(800, Math.max(150, idleTimeout)));
   return Date.now() - t0;
 }

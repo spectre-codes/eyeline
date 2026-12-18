@@ -521,25 +521,25 @@ export function S6ReviewScreen({
   }
 
   let undecidedCount = 0;
-  let invalidKeepCount = 0;
-  let duplicateKeepCount = 0;
+  let invalidReasonCount = 0;
+  let duplicateReasonCount = 0;
   for (const entry of allOpEntries) {
     const d = drafts[entry.key];
     if (!d || !d.choice) {
       undecidedCount++;
-    } else if (d.choice === 'keep') {
+    } else {
       const qual = reasonQuality(d.reason);
       const norm = normalizeReason(d.reason);
       const isDup = Boolean(norm) && (reasonCounts.get(norm) ?? 0) > 1;
       if (!qual.ok) {
-        invalidKeepCount++;
+        invalidReasonCount++;
       } else if (isDup) {
-        invalidKeepCount++;
-        duplicateKeepCount++;
+        invalidReasonCount++;
+        duplicateReasonCount++;
       }
     }
   }
-  const canReveal = undecidedCount === 0 && invalidKeepCount === 0;
+  const canReveal = undecidedCount === 0 && invalidReasonCount === 0;
 
   // Coherence note before Reveal: #1-ranked variant has zero kept changes (all ops killed)
   const topRankedId = ranking[0];
@@ -564,7 +564,7 @@ export function S6ReviewScreen({
         variantId: variant.id,
         opId: op.opId,
         keep,
-        reason: trimmed || (keep ? '' : 'Not aligned with brand or goal'),
+        reason: trimmed,
       };
     });
     const nextReview: ReviewState = {
@@ -1237,7 +1237,7 @@ export function S6ReviewScreen({
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
               {hasVariants
-                ? 'A short reason in your own words (4+ words) is required for every change you keep — prevents rubber-stamping AI suggestions.'
+                ? 'A short reason in your own words (4+ words) is required for every Keep or Kill decision — never invented, never rubber-stamped.'
                 : 'No patch changes were proposed. Seal this decision to record your baseline metrics and A/B plan.'}
             </p>
           </div>
@@ -1291,11 +1291,11 @@ export function S6ReviewScreen({
                       const qual = reasonQuality(d.reason);
                       const norm = normalizeReason(d.reason);
                       const isDuplicateReason =
-                        d.choice === 'keep' && qual.ok && Boolean(norm) && (reasonCounts.get(norm) ?? 0) > 1;
-                      const showGuardError = d.choice === 'keep' && (!qual.ok || isDuplicateReason);
+                        d.choice !== null && qual.ok && Boolean(norm) && (reasonCounts.get(norm) ?? 0) > 1;
+                      const showGuardError = d.choice !== null && (!qual.ok || isDuplicateReason);
                       const guardErrorText = !qual.ok
                         ? `${qual.hint ?? 'Say why in your own words'} (4+ words)`
-                        : 'Use a different reason for each change';
+                        : 'Use a different reason for each decision';
 
                       return (
                         <div
@@ -1373,7 +1373,7 @@ export function S6ReviewScreen({
                                 d.choice === 'keep'
                                   ? 'Required: explain why this fits your brand and visitor goal (4+ words)'
                                   : d.choice === 'kill'
-                                    ? 'Optional: explain why you are skipping this change'
+                                    ? 'Required: explain why you are killing this change (4+ words)'
                                     : 'Choose Keep or Kill above, then add your reason'
                               }
                               className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-75 ${
@@ -1443,11 +1443,11 @@ export function S6ReviewScreen({
                   <strong className="text-zinc-200">Kill</strong> on {undecidedCount} remaining change
                   {undecidedCount === 1 ? '' : 's'} to unlock scores.
                 </span>
-              ) : invalidKeepCount > 0 ? (
+              ) : invalidReasonCount > 0 ? (
                 <span className="text-zinc-300">
-                  {duplicateKeepCount === invalidKeepCount
-                    ? 'Use a different reason for each kept change.'
-                    : `Add a distinct reason (4+ words, no "ok/looks good") for ${invalidKeepCount} kept change${invalidKeepCount === 1 ? '' : 's'}.`}
+                  {duplicateReasonCount === invalidReasonCount
+                    ? 'Use a different reason for each decision.'
+                    : `Add a distinct reason (4+ words, no "ok/looks good") for ${invalidReasonCount} decision${invalidReasonCount === 1 ? '' : 's'}.`}
                 </span>
               ) : (
                 <span className="text-emerald-400">
